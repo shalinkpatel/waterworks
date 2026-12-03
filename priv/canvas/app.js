@@ -288,6 +288,9 @@ addEventListener("message", (event) => {
     openComposer(frameRectToRegion(data.rect), "", data, data.element);
   } else if (data.kind === "pick-cancelled") {
     setMode(null);
+  } else if (data.kind === "shortcut") {
+    if (data.key === "Escape") closeTopLayer();
+    else handleShortcut(data.key);
   } else if (data.kind === "located") {
     const regions = {};
     for (const [id, rect] of Object.entries(data.rects)) if (rect) regions[id] = frameRectToRegion(rect);
@@ -394,6 +397,8 @@ function renderComments() {
     items.push(el("div", { className: "comment reply" }, reply.text));
   }
   $("#comments").replaceChildren(...items);
+  const badge = state.replies.length ? `${active.length}/${state.replies.length}` : String(active.length);
+  $("#comments-count").textContent = badge;
 }
 
 function draftRegion(region) {
@@ -589,6 +594,31 @@ $("#comment").onclick = async () => {
 };
 
 $("#pick").onclick = () => setMode(mode === "element" ? null : "element");
+function setDrawer(open) {
+  $("#comments-drawer").classList.toggle("open", open);
+  $("#comments-toggle").setAttribute("aria-expanded", String(open));
+}
+$("#comments-toggle").onclick = () => setDrawer(!$("#comments-drawer").classList.contains("open"));
+document.addEventListener("pointerdown", (event) => {
+  if ($("#comments-drawer").classList.contains("open") &&
+      !event.target.closest("#comments-drawer, #comments-toggle")) {
+    setDrawer(false);
+  }
+});
+
+function isEditable(node) {
+  return Boolean(node?.closest?.("input, textarea, select, [contenteditable]"));
+}
+
+function handleShortcut(key) {
+  if (!draft) $({ c: "#comment", e: "#pick" }[key])?.click();
+}
+
+function closeTopLayer() {
+  if (mode) setMode(null);
+  else if (draft) closeComposer();
+  else if ($("#comments-drawer").classList.contains("open")) setDrawer(false);
+}
 
 // Panel mode picks host elements; page mode picks inside the frame (helper.js).
 function panelPath(node) {
@@ -679,8 +709,7 @@ overlay.onpointerup = (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    setMode(null);
-    closeComposer();
+    closeTopLayer();
   } else if (mode === "element" && ["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
     event.preventDefault();
     pickKey(event.key);
@@ -689,6 +718,13 @@ document.addEventListener("keydown", (event) => {
     openComposer({ x: 0, y: 0, width: 1, height: 1 });
   } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft) {
     sendComment();
+  } else if (event.isTrusted && !event.repeat && !event.defaultPrevented &&
+             !event.metaKey && !event.ctrlKey && !event.altKey && !isEditable(event.target)) {
+    const k = event.key.toLowerCase();
+    if (k === "c" || k === "e") {
+      event.preventDefault();
+      handleShortcut(k);
+    }
   }
 });
 $("#composer-send").onclick = sendComment;

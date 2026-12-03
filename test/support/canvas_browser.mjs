@@ -73,6 +73,18 @@ try {
   checks.reloadRebuilt = true;
   checks.areaMarkerHatched = await evaluate(`document.querySelectorAll(".region.placed").length === 1`);
 
+  // Keyboard shortcuts: c enters area comment mode, e enters element pick mode, Escape cancels.
+  await until("live socket", () => evaluate(`document.querySelector("#status").textContent === "live"`));
+  await key("c");
+  await until("shortcut c", () => evaluate(`document.querySelector("#comment").getAttribute("aria-pressed") === "true"`));
+  await key("Escape");
+  await until("escape c", () => evaluate(`document.querySelector("#comment").getAttribute("aria-pressed") === "false"`));
+  await key("e");
+  await until("shortcut e", () => evaluate(`document.querySelector("#pick").getAttribute("aria-pressed") === "true"`));
+  await key("Escape");
+  await until("escape e", () => evaluate(`document.querySelector("#pick").getAttribute("aria-pressed") === "false"`));
+  checks.shortcutsWork = true;
+
   // Element picker: hover outlines, a click captures; the selection stays solid while writing,
   // even through live updates, then remains as a hatched marker that follows its element.
   await click("#pick");

@@ -121,15 +121,29 @@
     else if (pickable(event.target)) pick(event.target);
   }, true);
   addEventListener("keydown", (event) => {
-    if (!picking) return;
-    if (event.key === "Escape") {
-      setPicking(false);
-      post({ kind: "pick-cancelled" });
-    } else if (["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
-      event.preventDefault();
-      pickKey(event.key);
+    if (picking) {
+      if (event.key === "Escape" || (event.isTrusted && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "e")) {
+        event.preventDefault();
+        setPicking(false);
+        post({ kind: "pick-cancelled" });
+      } else if (["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
+        event.preventDefault();
+        pickKey(event.key);
+      }
+      return;
     }
-  }, true);
+    if (!event.isTrusted || event.repeat || event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      post({ kind: "shortcut", key: "Escape" });
+    } else if (!event.metaKey && !event.ctrlKey && !event.altKey &&
+               !event.target?.closest?.("input, textarea, select, [contenteditable]")) {
+      const k = event.key.toLowerCase();
+      if (k === "c" || k === "e") {
+        event.preventDefault();
+        post({ kind: "shortcut", key: k });
+      }
+    }
+  }, false);
 
   // What lies under a rect (document pixels): the section heading, visible text, and element
   // ids. With no rect, the current text selection supplies it.

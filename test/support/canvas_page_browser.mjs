@@ -164,6 +164,16 @@ try {
   );
   checks.agentClearedAll = true;
 
+  // Frame-to-host keyboard shortcuts: focus inside the sandboxed iframe, then press c/e.
+  const fbox = await rect("#page");
+  await mouse("mousePressed", fbox.left + 10, fbox.top + 10);
+  await mouse("mouseReleased", fbox.left + 10, fbox.top + 10);
+  await key("e");
+  await until("frame shortcut e", () => evaluate(`document.querySelector("#pick").getAttribute("aria-pressed") === "true"`));
+  await key("e");
+  await until("frame shortcut e off", () => evaluate(`document.querySelector("#pick").getAttribute("aria-pressed") === "false"`));
+  checks.frameShortcutsWork = true;
+
   const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
   console.log(JSON.stringify({ checks, failed, first: first.payload.context, third: third.payload.selection }));
   process.exitCode = failed.length ? 1 : 0;
