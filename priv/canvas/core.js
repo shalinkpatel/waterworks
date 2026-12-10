@@ -8,7 +8,7 @@ export const MAX_DATA = 1000;
 // the last delta that could not apply.
 export function emptyState() {
   return {
-    title: "Waterworks canvas", panels: [], html: null, version: 0, revision: null, stale: null,
+    title: "Waterworks canvas", panels: [], html: null, spec: null, specPatches: [], version: 0, revision: null, stale: null,
     data: [], replies: [], cleared: { ids: [], before: 0 }, source: null, sequence: 0,
   };
 }
@@ -49,14 +49,17 @@ export function applyMessage(state, message) {
   switch (message.type) {
     case "canvas.render.v1": {
       const html = typeof payload.html === "string" ? payload.html : null;
+      const spec = !html && payload.spec && typeof payload.spec === "object" && !Array.isArray(payload.spec) ? payload.spec : null;
       return {
         ...next,
         source: message.from,
         title: text(payload.title, next.title),
-        panels: html ? [] : (payload.panels || []).filter(validPanel).map(clampPanel),
+        panels: html || spec ? [] : (payload.panels || []).filter(validPanel).map(clampPanel),
         html,
-        version: html ? next.version + 1 : next.version,
-        revision: html ? message.id : null,
+        spec,
+        specPatches: [],
+        version: html || spec ? next.version + 1 : next.version,
+        revision: html || spec ? message.id : null,
         stale: null,
         data: [],
       };
@@ -88,6 +91,14 @@ export function applyMessage(state, message) {
       };
 
     case "canvas.patch.v1": {
+      if (Array.isArray(payload.patches) && next.spec) {
+        return {
+          ...next,
+          source: message.from,
+          title: payload.title === undefined ? next.title : text(payload.title, next.title),
+          specPatches: [...next.specPatches, ...payload.patches],
+        };
+      }
       let panels = next.panels;
       if (Array.isArray(payload.remove)) panels = panels.filter((p) => !payload.remove.includes(p.id));
       for (const panel of (payload.panels || []).filter(validPanel)) panels = upsert(panels, clampPanel(panel));

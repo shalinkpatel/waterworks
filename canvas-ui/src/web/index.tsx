@@ -1,0 +1,249 @@
+import React from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { createStateStore, type Spec, type StateModel, type StateStore } from "@json-render/core";
+import { JSONUIProvider, Renderer } from "@json-render/react";
+import { applyPatches, panelsToSpec } from "../catalog";
+import { webRegistry } from "./registry";
+
+export { applyPatches, panelsToSpec };
+
+// Warm editorial report palette & typography matching deep-mesa-a3tm (light + dark).
+const SPEC_STYLES = `
+:root {
+  --ww-bg: #faf9f6;
+  --ww-surface: #ffffff;
+  --ww-surface-alt: #f3f1ec;
+  --ww-border: #e4e0d8;
+  --ww-border-strong: #cfc9bc;
+  --ww-text: #18181b;
+  --ww-muted: #52525b;
+  --ww-faint: #71717a;
+  --ww-accent: #0f766e;
+  --ww-accent-bg: #f0fdfa;
+  --ww-accent-border: #99f6e4;
+  --ww-accent-text: #134e4a;
+  --ww-amber: #b45309;
+  --ww-amber-bg: #fffbeb;
+  --ww-amber-border: #fde68a;
+  --ww-amber-text: #78350f;
+  --ww-slate: #94a3b8;
+  --ww-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ww-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --ww-serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ww-bg: #0f1115;
+    --ww-surface: #171a21;
+    --ww-surface-alt: #1f242e;
+    --ww-border: #2a303c;
+    --ww-border-strong: #3b4354;
+    --ww-text: #f1f5f9;
+    --ww-muted: #cbd5e1;
+    --ww-faint: #94a3b8;
+    --ww-accent: #2dd4bf;
+    --ww-accent-bg: #0d2b2a;
+    --ww-accent-border: #115e59;
+    --ww-accent-text: #99f6e4;
+    --ww-amber: #fbbf24;
+    --ww-amber-bg: #2a1f0b;
+    --ww-amber-border: #78350f;
+    --ww-amber-text: #fde68a;
+    --ww-slate: #64748b;
+  }
+}
+#spec-root { background: var(--ww-bg); color: var(--ww-text); min-height: 100vh; font-family: var(--ww-sans); line-height: 1.48; -webkit-font-smoothing: antialiased; }
+.ww-spec { max-width: 1360px; margin: 0 auto; padding: 36px 32px 64px; display: flex; flex-direction: column; gap: 20px; }
+.ww-report-header { border-bottom: 1px solid var(--ww-border); padding-bottom: 18px; }
+.ww-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ww-accent); margin-bottom: 6px; }
+.ww-display-title { font-family: var(--ww-serif); font-size: 30px; line-height: 1.12; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.02em; }
+.ww-subtitle { font-size: 14.5px; color: var(--ww-muted); margin: 0; }
+.ww-meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ww-pill { font-family: var(--ww-mono); font-size: 11px; background: var(--ww-surface); border: 1px solid var(--ww-border); border-radius: 999px; padding: 3px 10px; color: var(--ww-muted); }
+.ww-pill strong { color: var(--ww-text); }
+
+.ww-grid { display: grid; align-items: stretch; }
+.ww-grid-1 { grid-template-columns: 1fr; }
+.ww-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ww-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ww-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ww-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ww-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 820px) { .ww-grid-3, .ww-grid-4, .ww-grid-5, .ww-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ww-grid-2 { grid-template-columns: 1fr; } }
+
+.ww-card { background: var(--ww-surface); border: 1px solid var(--ww-border); border-radius: 10px; padding: 18px 20px; min-width: 0; }
+.ww-card-head { font-size: 13.5px; font-weight: 700; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ww-card-sub { font-size: 12.5px; color: var(--ww-muted); margin: -4px 0 10px; }
+.ww-tag { font-family: var(--ww-mono); font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 4px; background: var(--ww-accent-bg); color: var(--ww-accent); border: 1px solid var(--ww-accent-border); }
+.ww-tag-amber { background: var(--ww-amber-bg); color: var(--ww-amber); border-color: var(--ww-amber-border); }
+.ww-tag-muted { background: var(--ww-surface-alt); color: var(--ww-muted); border-color: var(--ww-border); }
+
+.ww-kpi { background: var(--ww-surface); border: 1px solid var(--ww-border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.ww-kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+.ww-kpi-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ww-faint); }
+.ww-kpi-val { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ww-kpi-unit { font-size: 15px; font-weight: 600; opacity: 0.8; }
+.ww-kpi-sub { font-size: 12px; color: var(--ww-muted); margin-top: 4px; }
+
+.ww-callout { border-radius: 8px; padding: 10px 14px; font-size: 12.5px; line-height: 1.5; }
+.ww-callout-accent { background: var(--ww-accent-bg); border: 1px solid var(--ww-accent-border); color: var(--ww-accent-text); }
+.ww-callout-amber { background: var(--ww-amber-bg); border: 1.2px dashed var(--ww-amber); color: var(--ww-amber-text); }
+.ww-callout-muted { background: var(--ww-surface-alt); border: 1px solid var(--ww-border); color: var(--ww-muted); }
+.ww-callout-title { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 3px; }
+
+.ww-eq-box { display: flex; flex-direction: column; }
+.ww-eq-prose { font-size: 12.5px; color: var(--ww-muted); margin: 0 0 8px; line-height: 1.45; }
+.ww-eq-math { overflow-x: auto; overflow-y: hidden; margin: 6px 0; font-size: 1.08rem; }
+.ww-math-display math { display: block; margin: 0.25rem auto; }
+.ww-var-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ww-border); font-size: 11.5px; color: var(--ww-muted); line-height: 1.45; }
+.ww-eq-note { font-family: var(--ww-mono); font-size: 11px; color: var(--ww-faint); margin-top: 6px; }
+
+.ww-stack { min-width: 0; }
+.ww-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ww-faint); margin-bottom: 4px; display: block; }
+.ww-mark { background: var(--ww-amber-bg); color: var(--ww-amber-text); border-radius: 2px; padding: 0 2px; }
+
+.ww-markdown h1, .ww-markdown h2 { font-family: var(--ww-serif); font-weight: 600; margin: 0.25rem 0 0.5rem; letter-spacing: -0.015em; }
+.ww-markdown h2 { font-size: 20px; }
+.ww-markdown h3, .ww-markdown h4 { font-size: 14px; font-weight: 700; margin: 0.4rem 0 0.25rem; }
+.ww-markdown p { margin: 0.35rem 0; color: var(--ww-muted); font-size: 13.5px; }
+.ww-markdown ul { margin: 0.3rem 0; padding-left: 1.25rem; color: var(--ww-muted); font-size: 13.5px; }
+.ww-markdown code, .ww-code { font-family: var(--ww-mono); font-size: 11.5px; background: var(--ww-surface-alt); padding: 1px 5px; border-radius: 4px; color: var(--ww-text); }
+.ww-code { padding: 10px 12px; border: 1px solid var(--ww-border); overflow: auto; }
+
+.ww-bars { display: flex; flex-direction: column; gap: 8px; }
+.ww-bar-row { display: grid; grid-template-columns: 6.5rem 1fr 4.5rem; gap: 10px; align-items: center; font-size: 12.5px; }
+.ww-bar-label { color: var(--ww-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ww-bar-track { height: 10px; background: var(--ww-surface-alt); border-radius: 999px; overflow: hidden; display: block; }
+.ww-bar-fill { display: block; height: 100%; border-radius: 999px; }
+.ww-bar-val { text-align: right; font-family: var(--ww-mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ww-text); }
+
+.ww-legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 11.5px; color: var(--ww-muted); margin-top: 8px; }
+.ww-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.ww-range { margin-left: auto; font-family: var(--ww-mono); font-size: 11px; color: var(--ww-faint); }
+
+.ww-table-wrap { overflow-x: auto; }
+.ww-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ww-table th { text-align: left; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ww-faint); padding: 8px 9px; border-bottom: 1.5px solid var(--ww-border-strong); }
+.ww-table td { padding: 8px 9px; border-bottom: 1px solid var(--ww-border); color: var(--ww-text); }
+.ww-table th.num, .ww-table td.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--ww-mono); font-size: 12px; }
+.ww-table tbody tr { cursor: pointer; transition: background 0.1s ease; }
+.ww-table tbody tr:hover { background: var(--ww-surface-alt); }
+.ww-table tbody tr.active { background: var(--ww-accent-bg); }
+.ww-table tbody tr:last-child td { border-bottom: none; }
+
+.ww-listbox { display: flex; flex-direction: column; gap: 4px; }
+.ww-list-item { text-align: left; border-radius: 6px; padding: 6px 10px; border: 1px solid var(--ww-border); background: var(--ww-surface); color: var(--ww-text); }
+.ww-list-item.active { background: var(--ww-accent); color: #fff; border-color: var(--ww-accent); }
+
+.ww-field { display: flex; flex-direction: column; gap: 4px; }
+.ww-input, .ww-textarea { font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--ww-border-strong); border-radius: 6px; background: var(--ww-surface); color: var(--ww-text); }
+.ww-checkboxes { display: flex; flex-direction: column; gap: 6px; }
+.ww-check-row { display: flex; flex-wrap: wrap; gap: 14px; }
+.ww-check-item { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ww-text); }
+.ww-check-item input { accent-color: var(--ww-accent); }
+
+.ww-tabs { display: flex; flex-direction: column; gap: 14px; }
+.ww-tab-bar { display: flex; gap: 6px; border-bottom: 1px solid var(--ww-border); padding-bottom: 10px; flex-wrap: wrap; }
+.ww-tab { font-family: var(--ww-sans); font-size: 12.5px; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--ww-border); background: var(--ww-surface); color: var(--ww-muted); }
+.ww-tab.active { background: var(--ww-accent); border-color: var(--ww-accent); color: #fff; }
+
+.ww-scroll { max-height: 20rem; overflow: auto; border: 1px solid var(--ww-border); border-radius: 7px; padding: 10px 12px; background: var(--ww-surface-alt); }
+.ww-plain, .ww-diff { margin: 0; font: 12px/1.5 var(--ww-mono); }
+.ww-diff .diff-add { background: var(--ww-accent-bg); color: var(--ww-accent-text); }
+.ww-diff .diff-del { background: #dc26261a; color: #dc2626; }
+.ww-diff .diff-hunk { color: var(--ww-faint); }
+
+.ww-btn { font-family: var(--ww-sans); font-size: 12.5px; font-weight: 600; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--ww-border-strong); background: var(--ww-surface); color: var(--ww-text); cursor: pointer; align-self: flex-start; }
+.ww-btn-primary { background: var(--ww-accent); border-color: var(--ww-accent); color: #fff; }
+.ww-btn-destructive { border-color: #dc2626; color: #dc2626; }
+
+.ww-meter-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.ww-mono-val { font-family: var(--ww-mono); font-size: 12px; color: var(--ww-text); }
+.ww-meter-track { height: 8px; background: var(--ww-surface-alt); border-radius: 999px; overflow: hidden; }
+.ww-meter-fill { height: 100%; border-radius: 999px; transition: width 0.15s ease; }
+
+.ww-spark-svg { width: 100%; height: 2.75rem; display: block; }
+.ww-draw-canvas { width: 100%; max-height: 16rem; }
+.ww-dialog-backdrop { position: fixed; inset: 0; z-index: 1100; background: #0006; display: grid; place-items: center; }
+.ww-dialog { background: var(--ww-surface); border: 1px solid var(--ww-border-strong); border-radius: 10px; min-width: 20rem; max-width: 36rem; padding: 16px 18px; box-shadow: 0 12px 36px #0005; }
+.ww-dialog-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+`;
+
+function ensureStyles(): void {
+  if (typeof document === "undefined" || document.getElementById("ww-spec-styles")) return;
+  const style = document.createElement("style");
+  style.id = "ww-spec-styles";
+  style.textContent = SPEC_STYLES;
+  document.head.appendChild(style);
+}
+
+export interface SpecMountOptions {
+  onAction: (payload: Record<string, unknown>) => void;
+}
+
+export interface SpecHandle {
+  update: (spec: Spec | null, stateUpdates?: Record<string, unknown>) => void;
+  unmount: () => void;
+}
+
+export function mountSpecRenderer(container: HTMLElement, options: SpecMountOptions): SpecHandle {
+  ensureStyles();
+  const root: Root = createRoot(container);
+  let store: StateStore = createStateStore({});
+  let lastSpecRoot: string | null = null;
+
+  const handlers = {
+    canvasAction: (params: Record<string, unknown>) => {
+      const { action, to, data, ...rest } = params || {};
+      options.onAction({
+        action: typeof action === "string" ? action : "action",
+        ...(typeof to === "string" && to ? { to } : {}),
+        ...(data && typeof data === "object" ? data : {}),
+        ...rest,
+        state: store.getSnapshot(),
+      });
+    },
+  };
+
+  function renderTree(spec: Spec | null) {
+    if (!spec) {
+      root.render(null);
+      return;
+    }
+    root.render(
+      <div className="ww-spec">
+        <JSONUIProvider registry={webRegistry} store={store} handlers={handlers}>
+          <Renderer spec={spec} registry={webRegistry} />
+        </JSONUIProvider>
+      </div>,
+    );
+  }
+
+  return {
+    update(spec: Spec | null, stateUpdates?: Record<string, unknown>) {
+      if (!spec) {
+        lastSpecRoot = null;
+        renderTree(null);
+        return;
+      }
+      const specState = (spec.state && typeof spec.state === "object" ? spec.state : {}) as StateModel;
+      if (lastSpecRoot !== spec.root || Object.keys(store.getSnapshot()).length === 0) {
+        store = createStateStore({ ...specState, ...(stateUpdates || {}) });
+        lastSpecRoot = spec.root;
+      } else {
+        const merged: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(specState)) merged[`/${k}`] = v;
+        if (stateUpdates) {
+          for (const [k, v] of Object.entries(stateUpdates)) {
+            merged[k.startsWith("/") ? k : `/${k}`] = v;
+          }
+        }
+        if (Object.keys(merged).length > 0) store.update(merged);
+      }
+      renderTree(spec);
+    },
+    unmount() {
+      root.unmount();
+    },
+  };
+}

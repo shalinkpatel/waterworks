@@ -18,6 +18,7 @@ defmodule WwWeb.Static do
     "/canvas" => {"canvas/index.html", "text/html", @strict},
     "/canvas/app.js" => {"canvas/app.js", "text/javascript", @strict},
     "/canvas/core.js" => {"canvas/core.js", "text/javascript", @strict},
+    "/canvas/spec.js" => {"canvas/spec.js", "text/javascript", @strict},
     "/canvas/frame" => {"canvas/frame.html", "text/html", @sandbox},
     "/canvas/frame.js" => {"canvas/frame.js", "text/javascript", @sandbox},
     "/canvas/helper.js" => {"canvas/helper.js", "text/javascript", @sandbox}

@@ -17,7 +17,7 @@ defmodule WwCanvasTest do
   end
 
   test "canvas core logic passes its node tests" do
-    {output, status} = System.cmd("node", ["--test", "test/js/"], stderr_to_stdout: true)
+    {output, status} = System.cmd("node", ["--test", "test/js/canvas_core.test.mjs"], stderr_to_stdout: true)
     assert status == 0, output
   end
 
@@ -67,7 +67,7 @@ defmodule WwCanvasTest do
 
   @tag :transport
   test "canvas assets are served with a restrictive CSP, agent pages with a sandbox" do
-    for path <- ["/canvas", "/canvas/app.js", "/canvas/core.js"] do
+    for path <- ["/canvas", "/canvas/app.js", "/canvas/core.js", "/canvas/spec.js"] do
       assert csp(path) =~ "script-src 'self'"
     end
 

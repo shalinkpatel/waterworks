@@ -1,0 +1,33 @@
+{
+  "name": "@ww/canvas-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:web && npm run build:tui",
+    "build:web": "esbuild src/web/index.tsx --bundle --format=esm --platform=browser --jsx=automatic --minify --outfile=../priv/canvas/spec.js",
+    "build:tui": "esbuild src/tui/cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=dist/tui.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "esbuild src/test.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=dist/test.mjs && node --test dist/test.mjs"
+  },
+  "dependencies": {
+    "@json-render/core": "^0.24.0",
+    "@json-render/react": "^0.24.0",
+    "@json-render/tui": "^0.24.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "katex": "^0.19.1",
+    "mathjax-full": "^3.2.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tui": "^0.2.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

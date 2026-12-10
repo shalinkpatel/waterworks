@@ -30,7 +30,7 @@
       #version { font-size: 0.75rem; padding: 0.05rem 0.45rem; border: 1px solid var(--line); border-radius: 999px; }
       #version:empty { display: none; }
       #panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; padding: 3.5rem 1rem 1rem; }
-      #panels[hidden] { display: none; }
+      #panels[hidden], #spec-root[hidden] { display: none; }
       .panel { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 1rem; min-height: 6rem; overflow: hidden; }
       .panel h2 { margin: 0 0 0.5rem; font-size: 0.85rem; font-weight: 600; opacity: 0.8; }
       .stat .value { font-size: 2.2rem; font-weight: 650; }
@@ -91,6 +91,7 @@
         </div>
         <div id="board">
           <div id="panels"></div>
+          <div id="spec-root" hidden></div>
           <div id="markers"></div>
           <div id="overlay" aria-label="Drag to select an area, or press Enter for the whole canvas" tabindex="-1"></div>
         </div>
