@@ -446,14 +446,15 @@ export default function waterworks(pi) {
       const suffix = `/canvas#${new URLSearchParams({ endpoint: id, token: response.token })}`;
       const url = `${baseUrl}${suffix}`;
       let externalBase = process.env.WW_PUBLIC_URL?.replace(/\/$/, "");
-      if (!externalBase) {
+      if (!externalBase && ctx?.ui) {
         try {
           const { node } = await request("GET", "/v1/health");
           const host = typeof node === "string" && node.includes("@") ? node.split("@")[1] : "";
           const parsed = new URL(baseUrl);
-          if (host && !["nohost", "localhost", "127.0.0.1", "::1", parsed.hostname].includes(host)) {
-            parsed.hostname = host;
-            externalBase = parsed.origin;
+          const formatted = host.includes(":") ? `[${host}]` : host;
+          if (formatted && !["nohost", "localhost", "127.0.0.1", "::1", "[::1]", parsed.hostname].includes(formatted)) {
+            parsed.hostname = formatted;
+            externalBase = parsed.href.replace(/\/$/, "");
           }
         } catch {}
       }
