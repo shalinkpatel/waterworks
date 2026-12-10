@@ -180,11 +180,18 @@ $("broadcast-open").onclick = () => {
 };
 $("broadcast-cancel").onclick = () => $("compose").close();
 
+// Fallback for plain HTTP on non-localhost origins where crypto.randomUUID is unavailable.
+const uuid = () =>
+  crypto.randomUUID?.() ??
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b, i) =>
+    (i === 6 ? (b & 0x0f) | 0x40 : i === 8 ? (b & 0x3f) | 0x80 : b).toString(16).padStart(2, "0"),
+  ).join("").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+
 let receipt = null; // id of the broadcast shown in the modal
 $("broadcast-send").onclick = () => {
   const text = $("broadcast-text").value.trim();
   if (!text || !selected.size || !canBroadcast()) return;
-  receipt = `msg_${crypto.randomUUID()}`;
+  receipt = `msg_${uuid()}`;
   const names = endpoints.filter((e) => selected.has(e.id));
   const request = { ids: [...selected], text, broadcast: receipt };
   if (socket) {

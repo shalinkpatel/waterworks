@@ -3,6 +3,12 @@ import { applyMessage, emptyState, intersectingPanels, isCleared, linePaths, reg
 const $ = (selector) => document.querySelector(selector);
 const SVG = "http://www.w3.org/2000/svg";
 const COLORS = ["#2f7de1", "#e1622f", "#2fa36b", "#a34fd6", "#d6a12f", "#d64f7a"];
+// Fallback for plain HTTP on non-localhost origins where crypto.randomUUID is unavailable.
+const uuid = () =>
+  crypto.randomUUID?.() ??
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b, i) =>
+    (i === 6 ? (b & 0x0f) | 0x40 : i === 8 ? (b & 0x3f) | 0x80 : b).toString(16).padStart(2, "0"),
+  ).join("").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 
 const creds = readCredentials();
 const commentsKey = creds && `ww-canvas-comments:${creds.id}`;
@@ -314,7 +320,7 @@ function inspectFrame(region) {
     width: region.width * board.width,
     height: region.height * board.height,
   };
-  const request = crypto.randomUUID();
+  const request = uuid();
   return new Promise((resolve) => {
     inspections.set(request, resolve);
     setTimeout(() => inspections.delete(request) && resolve({}), 1000);
@@ -448,7 +454,7 @@ function relocateFrameComments() {
     if (comment.selector && !isCleared(state, comment)) selectors[comment.id] = comment.selector;
   }
   if (!frame?.loaded || Object.keys(selectors).length === 0) return;
-  toFrame({ kind: "locate", request: crypto.randomUUID(), selectors });
+  toFrame({ kind: "locate", request: uuid(), selectors });
 }
 
 // Modes: "area" drags a rectangle (Enter: whole canvas), "element" picks one element.
@@ -529,7 +535,7 @@ function sendAction(payload) {
     return;
   }
   socket.send(JSON.stringify({
-    op: "send", id: `msg_${crypto.randomUUID()}`, to: target, type: "canvas.action.v1",
+    op: "send", id: `msg_${uuid()}`, to: target, type: "canvas.action.v1",
     payload: { ...action, canvas: { title: state.title, sequence: state.sequence, version: state.version } },
   }));
 }
@@ -541,7 +547,7 @@ function sendComment() {
     setStatus("cannot send while offline");
     return;
   }
-  const id = `msg_${crypto.randomUUID()}`;
+  const id = `msg_${uuid()}`;
   const { region, selection, panels, context, element } = draft;
   socket.send(
     JSON.stringify({
