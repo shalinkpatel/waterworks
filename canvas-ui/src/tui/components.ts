@@ -1,0 +1,1018 @@
+import type { Spec, UIElement } from "@json-render/core";
+import {
+  createChart,
+  defaultTheme,
+  definePrimitive,
+  drawBox,
+  drawImage,
+  drawMeter,
+  inset,
+  split,
+  text,
+  type Frame,
+  type Key,
+  type Part,
+  type PartFunction,
+  type Rect,
+  type RootFunction,
+  type RootProps,
+  type StyleInput,
+  type Theme,
+} from "tui";
+import {
+  standardComponents,
+  type ComponentRegistry,
+  type ComponentRenderContext,
+} from "@json-render/tui";
+import { formatNumber } from "../catalog";
+import { renderMathImage } from "./math";
+
+export const wwTuiTheme: Theme = {
+  ...defaultTheme,
+  primary: { fg: "#2dd4bf", bold: true },
+  success: { fg: "#2dd4bf" },
+  highlight: { fg: "#fbbf24", bold: true },
+  border: { fg: "#3b4354" },
+  muted: { fg: "#94a3b8" },
+};
+
+const SERIES_TONES = ["primary", "muted", "highlight", "success", "code", "destructive"] as const;
+
+function toneStyle(frame: Frame, tone?: unknown): StyleInput {
+  const theme = frame.theme as unknown as Record<string, StyleInput | undefined>;
+  if (typeof tone === "string" && tone !== "default" && theme[tone]) {
+    return theme[tone]!;
+  }
+  return {};
+}
+
+export interface ElementHit {
+  key: string;
+  type: string;
+  title: string;
+  rect: Rect;
+}
+
+export interface Region {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CommentEntry {
+  id: string;
+  target: string;
+  text: string;
+  region: Region;
+  replies: string[];
+  cleared?: boolean;
+}
+
+export interface DraftSelection {
+  region: Region;
+  panels: Array<{ id: string; title: string; kind: string }>;
+  element?: { selector: string; tag: string; id: string; classes: string; text: string; panel: string };
+  label: string;
+}
+
+export interface TuiInteractionBridge {
+  mode: "area" | "element" | null;
+  hoveredKey: string | null;
+  dragStart: { x: number; y: number } | null;
+  dragCurrent: { x: number; y: number } | null;
+  bodyRect: Rect;
+  hits: ElementHit[];
+  comments: CommentEntry[];
+  draft: DraftSelection | null;
+  onSetMode: (mode: "area" | "element" | null) => void;
+  onToggleComments: () => void;
+  onPickComplete: (draft: DraftSelection) => void;
+  onQuit: () => void;
+}
+
+const bridges = new WeakMap<object, TuiInteractionBridge>();
+
+export function attachBridge(session: object, bridge: TuiInteractionBridge): void {
+  bridges.set(session, bridge);
+}
+
+function getBridge(session: object): TuiInteractionBridge | undefined {
+  return bridges.get(session);
+}
+
+export function rectToRegion(rect: Rect, bounds: Rect): Region {
+  const bw = Math.max(1, bounds.columns);
+  const bh = Math.max(1, bounds.rows);
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  const x1 = clamp((rect.x - bounds.x) / bw);
+  const y1 = clamp((rect.y - bounds.y) / bh);
+  const x2 = clamp((rect.x + rect.columns - bounds.x) / bw);
+  const y2 = clamp((rect.y + rect.rows - bounds.y) / bh);
+  return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
+}
+
+export function regionToRect(region: Region, bounds: Rect): Rect {
+  const x = bounds.x + Math.round(region.x * bounds.columns);
+  const y = bounds.y + Math.round(region.y * bounds.rows);
+  const columns = Math.max(2, Math.round(region.width * bounds.columns));
+  const rows = Math.max(1, Math.round(region.height * bounds.rows));
+  return { x, y, columns, rows };
+}
+
+function hitTestPoint(hits: ElementHit[], x: number, y: number): ElementHit | null {
+  let best: ElementHit | null = null;
+  let bestArea = Infinity;
+  for (const hit of hits) {
+    const r = hit.rect;
+    if (x >= r.x && x < r.x + r.columns && y >= r.y && y < r.y + r.rows) {
+      const area = r.columns * r.rows;
+      if (area <= bestArea) {
+        best = hit;
+        bestArea = area;
+      }
+    }
+  }
+  return best;
+}
+
+function overlappingHits(hits: ElementHit[], box: Rect): ElementHit[] {
+  return hits.filter(
+    (h) =>
+      h.rect.x < box.x + box.columns &&
+      box.x < h.rect.x + h.rect.columns &&
+      h.rect.y < box.y + box.rows &&
+      box.y < h.rect.y + h.rect.rows,
+  );
+}
+
+function hitToDraft(hit: ElementHit, bounds: Rect): DraftSelection {
+  return {
+    region: rectToRegion(hit.rect, bounds),
+    panels: [{ id: hit.key, title: hit.title, kind: hit.type }],
+    element: {
+      selector: `[data-spec-key="${hit.key}"]`,
+      tag: hit.type,
+      id: hit.key,
+      classes: "",
+      text: hit.title,
+      panel: hit.key,
+    },
+    label: `<${hit.type}#${hit.key}> · ${hit.title}`,
+  };
+}
+
+function areaToDraft(box: Rect, hits: ElementHit[], bounds: Rect): DraftSelection {
+  const region = rectToRegion(box, bounds);
+  const matched = overlappingHits(hits, box);
+  const panels = matched.map((h) => ({ id: h.key, title: h.title, kind: h.type }));
+  const label = panels.length
+    ? `Area (${panels.map((p) => p.title).slice(0, 3).join(", ")}${panels.length > 3 ? "…" : ""})`
+    : "Area (canvas)";
+  return { region, panels, label };
+}
+
+function clampRect(rect: Rect, bounds: Rect): Rect {
+  const x1 = Math.max(bounds.x, Math.min(bounds.x + bounds.columns, rect.x));
+  const y1 = Math.max(bounds.y, Math.min(bounds.y + bounds.rows, rect.y));
+  const x2 = Math.max(x1, Math.min(bounds.x + bounds.columns, rect.x + rect.columns));
+  const y2 = Math.max(y1, Math.min(bounds.y + bounds.rows, rect.y + rect.rows));
+  return { x: x1, y: y1, columns: x2 - x1, rows: y2 - y1 };
+}
+
+/** Draws a transparent thatched bounding box over a region (works on both light and dark terminals). */
+function drawRegionBox(
+  frame: Frame,
+  rawRect: Rect,
+  bounds: Rect,
+  opts: { border: "rounded" | "heavy"; hatch?: boolean; badge?: string; title?: string },
+): void {
+  const r = clampRect(rawRect, bounds);
+  if (r.columns < 2 || r.rows < 2) return;
+
+  const cells = frame.cells;
+  // Transparent background (no `bg`): works cleanly on both light and dark terminals.
+  const hatchStyle = frame.styles.style({ fg: "#0f766e", dim: true });
+  const shadeStyle = frame.styles.style({ fg: "#2dd4bf", dim: true });
+
+  for (let y = r.y + 1; y < r.y + r.rows - 1; y++) {
+    for (let x = r.x + 1; x < r.x + r.columns - 1; x++) {
+      if (x < 0 || y < 0 || x >= cells.columns || y >= cells.rows) continue;
+      const idx = y * cells.columns + x;
+      const ch = cells.chars[idx];
+      if (ch === 0 || ch === 32) {
+        if (opts.hatch) {
+          if ((x + y) % 3 === 0) {
+            cells.chars[idx] = 0x2571; // ╱ sparse transparent diagonal hatch
+            cells.widths[idx] = 1;
+            cells.styles[idx] = hatchStyle;
+          }
+        } else if ((x + y) % 2 === 0) {
+          cells.chars[idx] = 0x00b7; // · subtle transparent dot stipple for draft/hover
+          cells.widths[idx] = 1;
+          cells.styles[idx] = shadeStyle;
+        }
+      }
+    }
+  }
+
+  drawBox(cells, r, {
+    border: opts.border,
+    style: frame.styles.style(frame.theme.primary),
+    ...(opts.title ? { title: opts.title, titleStyle: frame.styles.style(frame.theme.primary) } : {}),
+  });
+
+  if (opts.badge) {
+    text(frame, r.x, r.y, ` ${opts.badge} `, { fg: "#0f1115", bg: "#2dd4bf", bold: true }, bounds);
+  }
+}
+
+function drawCardBox(frame: Frame, rect: Rect, title?: string, tag?: string, borderTone?: string): Rect {
+  if (rect.columns < 4 || rect.rows < 3) return rect;
+  const titleText = title ? (tag ? `${title} [${tag}]` : title) : undefined;
+  const inner = drawBox(frame.cells, rect, {
+    border: "rounded",
+    style: frame.styles.style(borderTone ? toneStyle(frame, borderTone) : frame.theme.border),
+    ...(titleText
+      ? { title: titleText, titleStyle: frame.styles.style(frame.theme.heading) }
+      : {}),
+  });
+  return inset(inner, [0, 1]);
+}
+
+const Header = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const { x, y, columns, rows } = ctx.rect;
+  if (columns <= 0 || rows <= 0) return;
+  let row = y;
+  if (typeof props.kicker === "string" && props.kicker && row < y + rows) {
+    text(ctx.frame, x, row++, props.kicker.toUpperCase(), ctx.frame.theme.primary, ctx.rect);
+  }
+  if (typeof props.title === "string" && row < y + rows) {
+    text(ctx.frame, x, row++, props.title, { bold: true }, ctx.rect);
+  }
+  if (typeof props.subtitle === "string" && props.subtitle && row < y + rows) {
+    text(ctx.frame, x, row++, props.subtitle, ctx.frame.theme.muted, ctx.rect);
+  }
+  const pills = Array.isArray(props.pills) ? (props.pills as Array<{ label?: string; value?: string }>) : [];
+  if (pills.length > 0 && row < y + rows) {
+    const line = pills.map((p) => `[${p.label ?? ""}: ${p.value ?? ""}]`).join("  ");
+    text(ctx.frame, x, row++, line, ctx.frame.theme.muted, ctx.rect);
+  }
+  if (row < y + rows) {
+    text(ctx.frame, x, row, "─".repeat(Math.max(1, columns)), ctx.frame.theme.border, ctx.rect);
+  }
+};
+
+const Grid = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const children = ctx.node.children;
+  if (children.length === 0) return;
+  const cols = Math.min(children.length, Math.max(1, Number(props.columns) || 2));
+  const gap = typeof props.gap === "number" ? Math.max(0, Math.floor(props.gap)) : 1;
+  const rowCount = Math.ceil(children.length / cols);
+
+  const rowRects =
+    rowCount === 1
+      ? [ctx.rect]
+      : split(
+          ctx.rect,
+          "rows",
+          Array.from({ length: rowCount }, () => -1),
+          gap,
+        );
+
+  for (let r = 0; r < rowCount; r++) {
+    const slice = children.slice(r * cols, (r + 1) * cols);
+    const colRects =
+      slice.length === 1
+        ? [rowRects[r]]
+        : split(
+            rowRects[r],
+            "columns",
+            Array.from({ length: slice.length }, () => -1),
+            gap,
+          );
+    for (let c = 0; c < slice.length; c++) {
+      ctx.renderNode(slice[c], colRects[c]);
+    }
+  }
+};
+
+const Callout = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const title = typeof props.title === "string" ? props.title : undefined;
+  const content = String(props.content ?? "");
+  const tone = props.tone === "amber" ? "highlight" : props.tone === "muted" ? "muted" : "primary";
+  const inner = drawCardBox(ctx.frame, ctx.rect, title, undefined, tone);
+  if (inner.rows > 0 && inner.columns > 0) {
+    text(ctx.frame, inner.x, inner.y, content, toneStyle(ctx.frame, tone), inner);
+  }
+};
+
+const INLINE_MATH_RE = /(\\\(.+?\\\)|\$[^$\n]+\$)/g;
+
+/** Draws a single terminal line with inline `$...$` / `\(...\)` LaTeX segments typeset via Kitty graphics. */
+function drawInlineMathLine(
+  frame: Frame,
+  x: number,
+  y: number,
+  maxCols: number,
+  line: string,
+  baseStyle: StyleInput,
+  clip: Rect,
+): void {
+  let col = x;
+  const limit = x + maxCols;
+  let last = 0;
+  INLINE_MATH_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_MATH_RE.exec(line)) !== null && col < limit) {
+    if (match.index > last) {
+      const plain = line.slice(last, match.index);
+      text(frame, col, y, plain, baseStyle, clip);
+      col += plain.length;
+    }
+    if (col >= limit) break;
+    const tok = match[0];
+    const latex = tok.startsWith("\\(") ? tok.slice(2, -2) : tok.slice(1, -1);
+    const remaining = limit - col;
+    const raster = renderMathImage(latex, {
+      display: false,
+      color: "#0f766e",
+      maxWidthPx: Math.max(80, remaining * 16),
+    });
+    if (raster) {
+      // Exact cell width preserving the normalized 1-row aspect ratio (1 cell ≈ 0.5 width/height).
+      const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
+      drawImage(frame, { x: col, y, columns: cols, rows: 1 }, raster.image);
+      col += cols;
+    } else {
+      text(frame, col, y, latex, frame.theme.primary, clip);
+      col += latex.length;
+    }
+    last = match.index + tok.length;
+  }
+  if (last < line.length && col < limit) {
+    text(frame, col, y, line.slice(last), baseStyle, clip);
+  }
+}
+
+const Markdown = (ctx: ComponentRenderContext) => {
+  const content = String((ctx.node.props as Record<string, unknown>)?.content ?? "");
+  if (!content.includes("$") && !content.includes("\\(")) {
+    standardComponents.Markdown(ctx);
+    return;
+  }
+  const { x, y, columns, rows } = ctx.rect;
+  if (columns <= 0 || rows <= 0) return;
+  const lines = content.split("\n");
+  let row = y;
+  for (const raw of lines) {
+    if (row >= y + rows) break;
+    const heading = /^(#{1,4})\s+(.*)$/.exec(raw);
+    if (heading) {
+      drawInlineMathLine(ctx.frame, x, row++, columns, heading[2], { bold: true }, ctx.rect);
+      continue;
+    }
+    const clean = raw.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+    drawInlineMathLine(ctx.frame, x, row++, columns, clean, ctx.frame.theme.muted, ctx.rect);
+  }
+};
+
+const Equation = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const label = typeof props.label === "string" ? props.label : "Equation";
+  const tag = typeof props.tag === "string" ? props.tag : undefined;
+  const inner = drawCardBox(ctx.frame, ctx.rect, label, tag);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+
+  let row = inner.y;
+  if (typeof props.prose === "string" && props.prose && row < inner.y + inner.rows) {
+    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, props.prose, ctx.frame.theme.muted, inner);
+  }
+  const vars = Array.isArray(props.vars) ? (props.vars as Array<{ sym?: string; desc?: string }>) : [];
+  const hasNote = typeof props.note === "string" && Boolean(props.note);
+  const remainingTotal = Math.max(1, inner.y + inner.rows - row);
+
+  const latex = String(props.latex ?? "");
+  const raster = renderMathImage(latex, {
+    display: true,
+    color: "#0f766e",
+    maxWidthPx: inner.columns * 18,
+  });
+  if (raster && remainingTotal >= 1) {
+    // Keep display equations at a consistent size regardless of whether a card has a note line.
+    const naturalRows = Math.max(2, Math.min(4, Math.round(raster.heightEx * 0.5)));
+    const imgRows = Math.min(remainingTotal, naturalRows);
+    const imgCols = Math.min(inner.columns, Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * imgRows * 2.0)));
+    drawImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image);
+    row += imgRows;
+  } else if (row < inner.y + inner.rows) {
+    text(ctx.frame, inner.x, row++, latex, { ...ctx.frame.theme.primary, bold: true }, inner);
+  }
+
+  for (const v of vars) {
+    if (row >= inner.y + inner.rows - (hasNote ? 1 : 0)) break;
+    const sym = String(v.sym ?? "");
+    const desc = String(v.desc ?? "");
+    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, `  $${sym}$ — ${desc}`, ctx.frame.theme.muted, inner);
+  }
+  if (hasNote && row < inner.y + inner.rows) {
+    text(ctx.frame, inner.x, row, String(props.note), ctx.frame.theme.muted, inner);
+  }
+};
+
+const Stat = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const title = typeof props.title === "string" ? props.title : undefined;
+  const tag = typeof props.tag === "string" ? props.tag : undefined;
+  const inner = drawCardBox(ctx.frame, ctx.rect, title, tag);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+
+  const valueText = `${formatNumber(props.value)}${props.unit ? ` ${props.unit}` : ""}`;
+  const valStyle = props.tone ? toneStyle(ctx.frame, props.tone) : ctx.frame.theme.primary;
+  text(ctx.frame, inner.x, inner.y, valueText, { ...valStyle, bold: true }, inner);
+  if (props.delta !== undefined && inner.rows > 1) {
+    text(ctx.frame, inner.x, inner.y + 1, formatNumber(props.delta), ctx.frame.theme.muted, inner);
+  }
+};
+
+const BarChart = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const title = typeof props.title === "string" ? props.title : undefined;
+  const tag = typeof props.tag === "string" ? props.tag : undefined;
+  const bars = Array.isArray(props.bars) ? (props.bars as Array<Record<string, unknown>>) : [];
+  const inner = drawCardBox(ctx.frame, ctx.rect, title, tag);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+
+  const max =
+    typeof props.max === "number" && props.max > 0
+      ? props.max
+      : Math.max(0, ...bars.map((b) => Number(b.value) || 0)) || 1;
+  const labelWidth = Math.min(16, Math.max(6, ...bars.map((b) => String(b.label ?? "").length)));
+  const valWidth = 8;
+
+  for (let i = 0; i < bars.length && i < inner.rows; i++) {
+    const bar = bars[i];
+    const y = inner.y + i;
+    const label = String(bar.label ?? "").slice(0, labelWidth).padEnd(labelWidth);
+    const valStr = formatNumber(bar.value).slice(0, valWidth).padStart(valWidth);
+    const barCols = Math.max(0, inner.columns - labelWidth - valWidth - 2);
+    const ratio = Math.max(0, Math.min(1, (Number(bar.value) || 0) / max));
+
+    text(ctx.frame, inner.x, y, label, {}, inner);
+    if (barCols > 0) {
+      drawMeter(
+        ctx.frame,
+        { x: inner.x + labelWidth + 1, y, columns: barCols, rows: 1 },
+        ratio,
+        { style: toneStyle(ctx.frame, bar.tone ?? "primary") },
+      );
+    }
+    text(ctx.frame, inner.x + inner.columns - valWidth, y, valStr, ctx.frame.theme.muted, inner);
+  }
+};
+
+const LineChart = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const title = typeof props.title === "string" ? props.title : undefined;
+  const tag = typeof props.tag === "string" ? props.tag : undefined;
+  const rawSeries = Array.isArray(props.series)
+    ? (props.series as Array<{ name?: string; points?: Array<[number, number]>; tone?: string }>)
+    : [];
+  const inner = drawCardBox(ctx.frame, ctx.rect, title, tag);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+
+  const ys: number[] = [];
+  const chartSeries = rawSeries.map((s, idx) => {
+    const values = (s.points || []).map((p) => {
+      const y = Number(p[1]);
+      ys.push(y);
+      return y;
+    });
+    const tone = s.tone ?? SERIES_TONES[idx % SERIES_TONES.length];
+    return { values, style: toneStyle(ctx.frame, tone) };
+  });
+
+  const min = typeof props.min === "number" ? props.min : ys.length ? Math.min(...ys) : 0;
+  const max = typeof props.max === "number" ? props.max : ys.length ? Math.max(...ys) : 0;
+
+  const chartRows = Math.max(1, inner.rows - 1);
+  if (chartSeries.some((s) => s.values.length > 0)) {
+    createChart().draw(
+      ctx.frame,
+      { x: inner.x, y: inner.y, columns: inner.columns, rows: chartRows },
+      { series: chartSeries, min, max },
+    );
+  } else {
+    text(ctx.frame, inner.x, inner.y, "(no data)", ctx.frame.theme.muted, inner);
+  }
+
+  if (inner.rows > 1) {
+    const legend = rawSeries
+      .map((s) => `${s.name ?? "series"}: ${formatNumber(s.points?.at(-1)?.[1])}`)
+      .join(" · ");
+    const footer = `${legend}${legend ? "  " : ""}[${formatNumber(min)} – ${formatNumber(max)}]`;
+    text(ctx.frame, inner.x, inner.y + inner.rows - 1, footer, ctx.frame.theme.muted, inner);
+  }
+};
+
+// Interactive overlay primitive for `c` (drag area) and `e` (hover/click element) modes,
+// matching priv/canvas/app.js directly in the terminal.
+interface OverlayProps extends RootProps {
+  bridge: TuiInteractionBridge;
+}
+type Empty = Record<string, never>;
+interface OverlayParts {
+  readonly Root: RootFunction<Empty, Empty, OverlayProps>;
+  readonly Surface: PartFunction<Empty, Empty, OverlayProps>;
+}
+
+const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayParts>({
+  name: "canvas-overlay",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const draw = (part: Part<Empty, Empty, OverlayProps>) => {
+      const { frame, rect, props } = part;
+      const b = props.bridge;
+      // Draw active area drag box with thatched fill
+      if (b.mode === "area" && b.dragStart && b.dragCurrent) {
+        const x1 = Math.min(b.dragStart.x, b.dragCurrent.x);
+        const y1 = Math.min(b.dragStart.y, b.dragCurrent.y);
+        const x2 = Math.max(b.dragStart.x, b.dragCurrent.x);
+        const y2 = Math.max(b.dragStart.y, b.dragCurrent.y);
+        const dragRect: Rect = {
+          x: x1,
+          y: y1,
+          columns: Math.max(2, x2 - x1 + 1),
+          rows: Math.max(2, y2 - y1 + 1),
+        };
+        drawRegionBox(frame, dragRect, b.bodyRect, { border: "heavy", hatch: true, title: "area" });
+      }
+      // Draw element hover outline in element pick mode
+      if (b.mode === "element") {
+        const ptr = frame.pointer;
+        let target: ElementHit | null = null;
+        if (ptr && ptr.x >= rect.x && ptr.y >= rect.y && ptr.x < rect.x + rect.columns && ptr.y < rect.y + rect.rows) {
+          target = hitTestPoint(b.hits, ptr.x, ptr.y);
+          if (target) b.hoveredKey = target.key;
+        }
+        if (!target && b.hoveredKey) {
+          target = b.hits.find((h) => h.key === b.hoveredKey) ?? null;
+        }
+        if (!target && b.hits.length > 0) {
+          target = b.hits[0];
+          b.hoveredKey = target.key;
+        }
+        if (target && target.rect.columns >= 2 && target.rect.rows >= 2) {
+          drawRegionBox(frame, target.rect, b.bodyRect, {
+            border: "heavy",
+            hatch: false,
+            title: `▸ ${target.type}#${target.key}`,
+          });
+        }
+      }
+    };
+
+    const mouse = (key: Key, part: Part<Empty, Empty, OverlayProps>) => {
+      const m = key.mouse;
+      if (!m) return false;
+      const b = part.props.bridge;
+      if (b.mode === "area") {
+        if (m.action === "press" && m.button === "left") {
+          b.dragStart = { x: m.x, y: m.y };
+          b.dragCurrent = { x: m.x, y: m.y };
+          part.frame.redraw();
+          return true;
+        }
+        if (m.action === "drag" && b.dragStart) {
+          b.dragCurrent = { x: m.x, y: m.y };
+          part.frame.redraw();
+          return true;
+        }
+        if (m.action === "release" && b.dragStart) {
+          const end = { x: m.x, y: m.y };
+          const x1 = Math.min(b.dragStart.x, end.x);
+          const y1 = Math.min(b.dragStart.y, end.y);
+          const x2 = Math.max(b.dragStart.x, end.x);
+          const y2 = Math.max(b.dragStart.y, end.y);
+          b.dragStart = null;
+          b.dragCurrent = null;
+          const box: Rect = {
+            x: x1,
+            y: y1,
+            columns: Math.max(1, x2 - x1 + 1),
+            rows: Math.max(1, y2 - y1 + 1),
+          };
+          b.onPickComplete(areaToDraft(box, b.hits, b.bodyRect));
+          return true;
+        }
+        return true;
+      }
+      if (b.mode === "element") {
+        if (m.action === "move") {
+          const hit = hitTestPoint(b.hits, m.x, m.y);
+          if (hit && hit.key !== b.hoveredKey) {
+            b.hoveredKey = hit.key;
+            part.frame.redraw();
+          }
+          return true;
+        }
+        if (m.action === "press" && m.button === "left") {
+          const hit = hitTestPoint(b.hits, m.x, m.y) ?? b.hits.find((h) => h.key === b.hoveredKey) ?? null;
+          if (hit) {
+            b.onPickComplete(hitToDraft(hit, b.bodyRect));
+          }
+          return true;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const keys = (key: Key, part: Part<Empty, Empty, OverlayProps>) => {
+      const b = part.props.bridge;
+      if (!key.alone) return false;
+      if (key.name === "escape") {
+        b.dragStart = null;
+        b.dragCurrent = null;
+        b.onSetMode(null);
+        return true;
+      }
+      if (b.mode === "area" && key.name === "enter") {
+        b.dragStart = null;
+        b.dragCurrent = null;
+        b.onPickComplete(areaToDraft(b.bodyRect, b.hits, b.bodyRect));
+        return true;
+      }
+      if (b.mode === "element") {
+        if (key.name === "down" || key.name === "right" || key.name === "tab") {
+          if (b.hits.length > 0) {
+            const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
+            b.hoveredKey = b.hits[(idx + 1) % b.hits.length].key;
+            part.frame.redraw();
+          }
+          return true;
+        }
+        if (key.name === "up" || key.name === "left") {
+          if (b.hits.length > 0) {
+            const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
+            b.hoveredKey = b.hits[(idx - 1 + b.hits.length) % b.hits.length].key;
+            part.frame.redraw();
+          }
+          return true;
+        }
+        if (key.name === "enter") {
+          const hit = b.hits.find((h) => h.key === b.hoveredKey) ?? b.hits[0];
+          if (hit) b.onPickComplete(hitToDraft(hit, b.bodyRect));
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const Surface = slot("surface", { focusable: true, keys, mouse, draw });
+    return { Root, Surface };
+  },
+});
+
+// Clickable 1-row toolbar pinned at the bottom: mirrors web header controls (`c`, `e`, Comments, Quit).
+interface FooterProps extends RootProps {
+  title: string;
+  status: string;
+  commentBadge: string;
+  commentsOpen: boolean;
+  bridge?: TuiInteractionBridge;
+}
+interface FooterParts {
+  readonly Root: RootFunction<Empty, Empty, FooterProps>;
+  readonly Bar: PartFunction<Empty, Empty, FooterProps>;
+}
+
+interface ButtonSpan {
+  start: number;
+  end: number;
+  id: "area" | "element" | "comments" | "quit";
+  label: string;
+  active: boolean;
+}
+
+function footerSpans(props: FooterProps, width: number): { left: string; spans: ButtonSpan[] } {
+  const mode = props.bridge?.mode ?? null;
+  const items: Array<{ id: ButtonSpan["id"]; label: string; active: boolean }> = [
+    { id: "area", label: " [c] Area ", active: mode === "area" },
+    { id: "element", label: " [e] Element ", active: mode === "element" },
+    { id: "comments", label: ` [m] Comments (${props.commentBadge}) `, active: props.commentsOpen },
+    { id: "quit", label: " [q] Quit ", active: false },
+  ];
+  const totalBtns = items.reduce((n, i) => n + i.label.length + 1, 0);
+  const spans: ButtonSpan[] = [];
+  let cursor = Math.max(0, width - totalBtns);
+  for (const item of items) {
+    spans.push({ start: cursor, end: cursor + item.label.length, ...item });
+    cursor += item.label.length + 1;
+  }
+  const left =
+    mode === "area"
+      ? "AREA: drag mouse rectangle · Enter whole canvas · Esc cancel"
+      : mode === "element"
+        ? "ELEMENT: hover & click element · ↑/↓ cycle · Enter pick · Esc cancel"
+        : `${props.title} · ${props.status}`;
+  return { left, spans };
+}
+
+const footerPrimitive = definePrimitive<Empty, Empty, FooterProps, FooterParts>({
+  name: "canvas-footer",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const draw = (part: Part<Empty, Empty, FooterProps>) => {
+      const { frame, rect, props } = part;
+      if (rect.columns <= 0 || rect.rows <= 0) return;
+      const { left, spans } = footerSpans(props, rect.columns);
+      const rightStart = spans[0]?.start ?? rect.columns;
+      const leftMax = Math.max(0, rightStart - 2);
+      if (leftMax > 0) {
+        const leftStyle = props.bridge?.mode ? frame.theme.primary : frame.theme.muted;
+        text(frame, rect.x, rect.y, left.slice(0, leftMax), leftStyle, rect);
+      }
+      for (const span of spans) {
+        const style: StyleInput = span.active
+          ? { fg: "#ffffff", bg: "#0f766e", bold: true }
+          : { fg: "#0f766e" };
+        text(frame, rect.x + span.start, rect.y, span.label, style, rect);
+      }
+    };
+    const mouse = (key: Key, part: Part<Empty, Empty, FooterProps>) => {
+      const m = key.mouse;
+      if (!m || m.action !== "press" || m.button !== "left") return false;
+      const b = part.props.bridge;
+      if (!b) return false;
+      const relX = m.x - part.rect.x;
+      const { spans } = footerSpans(part.props, part.rect.columns);
+      const clicked = spans.find((s) => relX >= s.start && relX < s.end);
+      if (!clicked) return false;
+      if (clicked.id === "area") b.onSetMode(b.mode === "area" ? null : "area");
+      else if (clicked.id === "element") b.onSetMode(b.mode === "element" ? null : "element");
+      else if (clicked.id === "comments") b.onToggleComments();
+      else if (clicked.id === "quit") b.onQuit();
+      return true;
+    };
+    const Bar = slot("bar", { focusable: false, mouse, draw });
+    return { Root, Bar };
+  },
+});
+
+// ChromeHost pins the 1-row clickable footer to the exact bottom row, tracks every rendered
+// element's screen rect for hover/drag hit-testing, renders placed comment badges, activates
+// the interactive area/element overlay when in `c`/`e` mode, and registers Dialog popups
+// without stealing any layout rows.
+const ChromeHost = (ctx: ComponentRenderContext) => {
+  const [body, ...overlays] = ctx.node.children;
+  const props = ctx.node.props as Record<string, unknown>;
+  const bridge = getBridge(ctx.session);
+
+  let bodyRect = ctx.rect;
+  let footerRect: Rect | null = null;
+  if (ctx.rect.rows >= 2) {
+    const [bRect, fRect] = split(ctx.rect, "rows", [-1, 1], 0);
+    bodyRect = bRect;
+    footerRect = fRect;
+  }
+
+  if (bridge) {
+    bridge.bodyRect = bodyRect;
+    bridge.hits = [];
+  }
+
+  // Wrap renderNode to record every rendered spec element's bounding rect.
+  const trackingRender = (node: typeof ctx.node, rect: Rect) => {
+    if (
+      bridge &&
+      !node.key.startsWith("__ww_") &&
+      node.type !== "Stack" &&
+      node.type !== "Grid" &&
+      rect.columns > 0 &&
+      rect.rows > 0
+    ) {
+      const np = (node.props || {}) as Record<string, unknown>;
+      const title = String(np.title || np.label || np.kicker || node.key);
+      bridge.hits.push({ key: node.key, type: node.type, title, rect });
+    }
+    const comp = ctx.components[node.type];
+    if (!comp) return;
+    comp({
+      ...ctx,
+      node,
+      rect,
+      renderNode: trackingRender,
+    });
+  };
+
+  if (body) trackingRender(body, bodyRect);
+
+  // Draw thatched bounding boxes + numbered badges for placed active comments
+  if (bridge && bridge.comments.length > 0) {
+    bridge.comments.forEach((c, idx) => {
+      if (c.cleared) return;
+      const r = regionToRect(c.region, bodyRect);
+      drawRegionBox(ctx.frame, r, bodyRect, { border: "rounded", hatch: true, badge: `#${idx + 1}` });
+    });
+  }
+
+  // Draw solid-tinted bounding box for active draft selection while Composer is open
+  if (bridge && bridge.draft) {
+    const r = regionToRect(bridge.draft.region, bodyRect);
+    drawRegionBox(ctx.frame, r, bodyRect, { border: "heavy", hatch: false, badge: "draft" });
+  }
+
+  // Interactive area/element overlay when mode is active
+  if (bridge && bridge.mode) {
+    overlayPrimitive.Root(ctx.frame, { id: "__ww_overlay", bridge }, (root) => {
+      overlayPrimitive.Surface(root, bodyRect);
+    });
+  }
+
+  // Clickable bottom toolbar
+  if (footerRect) {
+    footerPrimitive.Root(
+      ctx.frame,
+      {
+        id: "__ww_footer",
+        title: String(props.title ?? "Waterworks canvas"),
+        status: String(props.status ?? "live"),
+        commentBadge: String(props.commentBadge ?? "0"),
+        commentsOpen: Boolean(ctx.session.getValue("/__wwCommentsOpen")),
+        bridge,
+      },
+      (root) => {
+        footerPrimitive.Bar(root, footerRect!);
+      },
+    );
+  }
+
+  // Register floating Dialog popups (composer + comments drawer) with 0 layout footprint
+  for (const overlay of overlays) {
+    ctx.renderNode(overlay, { x: 0, y: 0, columns: 0, rows: 0 });
+  }
+};
+
+export const wwTuiComponents: ComponentRegistry = {
+  ...standardComponents,
+  Markdown,
+  Header,
+  Grid,
+  Callout,
+  Equation,
+  Stat,
+  BarChart,
+  LineChart,
+  ChromeHost,
+};
+
+/** Wraps a canvas Spec inside ChromeHost with floating Composer and Comments popups. */
+export function wrapWithChrome(
+  inner: Spec | null,
+  meta: {
+    title: string;
+    status: string;
+    comments?: CommentEntry[];
+    draftLabel?: string;
+  },
+): Spec {
+  const prefix = "__ww_";
+  const elements: Record<string, UIElement> = {};
+  const bodyChildren: string[] = [];
+
+  if (inner && inner.root && inner.elements && inner.elements[inner.root]) {
+    for (const [k, v] of Object.entries(inner.elements)) elements[k] = v;
+    bodyChildren.push(inner.root);
+  } else {
+    elements[`${prefix}empty`] = {
+      type: "Text",
+      props: { content: "Waiting for canvas content…", tone: "muted" },
+      children: [],
+    };
+    bodyChildren.push(`${prefix}empty`);
+  }
+
+  const comments = meta.comments || [];
+  const activeCount = comments.filter((c) => !c.cleared).length;
+  const replyCount = comments.reduce((n, c) => n + c.replies.length, 0);
+  const commentBadge = replyCount ? `${activeCount}/${replyCount}` : String(activeCount);
+
+  elements[`${prefix}body`] = {
+    type: "Stack",
+    props: { direction: "vertical", gap: 0 },
+    children: bodyChildren,
+  };
+
+  // Popup 1: Comment Composer (opened after `c` area drag or `e` element pick)
+  elements[`${prefix}composer_meta`] = {
+    type: "Text",
+    props: { content: meta.draftLabel || "Whole canvas", tone: "primary", size: 1 },
+    children: [],
+  };
+  elements[`${prefix}composer_input`] = {
+    type: "Textarea",
+    props: {
+      label: "Comment (Enter to send, Esc to cancel)",
+      placeholder: "What should change here?",
+      submitShortcut: "enter",
+      value: { $bindState: "/__wwCommentText" },
+      size: 6,
+    },
+    on: { submit: { action: "wwSendComment" } },
+    children: [],
+  };
+  elements[`${prefix}composer_send`] = {
+    type: "Button",
+    props: { label: "Send", tone: "primary", size: 10 },
+    on: { press: { action: "wwSendComment" } },
+    children: [],
+  };
+  elements[`${prefix}composer_cancel`] = {
+    type: "Button",
+    props: { label: "Cancel", size: 10 },
+    on: { press: { action: "wwCancelComposer" } },
+    children: [],
+  };
+  elements[`${prefix}composer_actions`] = {
+    type: "Stack",
+    props: { direction: "horizontal", gap: 1, size: 1 },
+    children: [`${prefix}composer_send`, `${prefix}composer_cancel`],
+  };
+  elements[`${prefix}composer_dialog`] = {
+    type: "Dialog",
+    props: {
+      open: { $bindState: "/__wwComposerOpen" },
+      title: "Comment to agent",
+      dismissible: true,
+      width: 68,
+      height: 14,
+    },
+    on: { close: { action: "wwCancelComposer" } },
+    children: [`${prefix}composer_meta`, `${prefix}composer_input`, `${prefix}composer_actions`],
+  };
+
+  // Popup 2: Comments list & replies (toggled by `[m] Comments` button or `m` key)
+  const threadLines: string[] = [];
+  if (comments.length === 0) {
+    threadLines.push("No comments yet. Press `c` to drag an area or `e` to pick an element.");
+  } else {
+    comments.forEach((c, i) => {
+      const flag = c.cleared ? " (cleared)" : "";
+      threadLines.push(`#${i + 1} [${c.target}]${flag}: ${c.text}`);
+      for (const r of c.replies) threadLines.push(`   ↳ ${r}`);
+    });
+  }
+  elements[`${prefix}comments_list`] = {
+    type: "ScrollArea",
+    props: {
+      lines: threadLines,
+      stickToEnd: true,
+      size: 10,
+    },
+    children: [],
+  };
+  elements[`${prefix}comments_close`] = {
+    type: "Button",
+    props: { label: "Close", size: 10 },
+    on: { press: { action: "setState", params: { statePath: "/__wwCommentsOpen", value: false } } },
+    children: [],
+  };
+  elements[`${prefix}comments_dialog`] = {
+    type: "Dialog",
+    props: {
+      open: { $bindState: "/__wwCommentsOpen" },
+      title: `Comments (${commentBadge})`,
+      dismissible: true,
+      width: 72,
+      height: 16,
+    },
+    children: [`${prefix}comments_list`, `${prefix}comments_close`],
+  };
+
+  elements[`${prefix}root`] = {
+    type: "ChromeHost",
+    props: {
+      title: meta.title,
+      status: meta.status,
+      commentBadge,
+    },
+    children: [`${prefix}body`, `${prefix}composer_dialog`, `${prefix}comments_dialog`],
+  };
+
+  return {
+    root: `${prefix}root`,
+    elements,
+    state: {
+      ...(inner?.state || {}),
+      __wwComposerOpen: false,
+      __wwCommentsOpen: false,
+      __wwCommentText: "",
+    },
+  };
+}

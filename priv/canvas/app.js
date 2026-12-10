@@ -17,6 +17,8 @@ let state = emptyState();
 let socket;
 let draft = null;
 let frame = null; // { element, version, html, loaded, forwarded: last forwarded data sequence }
+let specRuntime = null; // { mod, handle } loaded lazily from /canvas/spec.js when state.spec is set
+let specLoading = null;
 const inspections = new Map();
 const unreported = new Map(); // rejected delta id -> core.error.v1 for its sender
 
@@ -143,15 +145,70 @@ async function connect() {
 function render() {
   document.title = state.title;
   $("#title").textContent = state.title;
-  $("#version").textContent = state.html ? `v${state.version}${state.stale ? " · missed an update" : ""}` : "";
+  $("#version").textContent = state.html || state.spec ? `v${state.version}${state.stale ? " · missed an update" : ""}` : "";
   document.body.dataset.sequence = state.sequence;
   $("#panels").replaceChildren(...state.panels.map(safePanelElement));
   syncFrame();
+  syncSpec();
   const offline = !state.source || socket?.readyState !== WebSocket.OPEN;
   $("#comment").disabled = offline;
   $("#pick").disabled = offline;
   if (!state.html) relocatePanelComments();
   renderComments();
+}
+
+function syncSpec() {
+  const container = $("#spec-root");
+  container.hidden = !state.spec;
+  if (!state.spec) {
+    if (specRuntime) {
+      specRuntime.version = 0;
+      specRuntime.appliedPatches = 0;
+      specRuntime.appliedDataSeq = 0;
+      specRuntime.effectiveSpec = null;
+      specRuntime.handle.update(null);
+    }
+    return;
+  }
+  const applyNow = (rt) => {
+    if (rt.version !== state.version || !rt.effectiveSpec) {
+      rt.version = state.version;
+      rt.appliedPatches = 0;
+      rt.appliedDataSeq = 0;
+      rt.effectiveSpec = state.spec;
+    }
+    if (state.specPatches.length > rt.appliedPatches) {
+      const delta = state.specPatches.slice(rt.appliedPatches);
+      rt.effectiveSpec = rt.mod.applyPatches(rt.effectiveSpec, delta);
+      rt.appliedPatches = state.specPatches.length;
+    }
+    const stateUpdates = {};
+    for (const item of state.data) {
+      if (item.sequence <= rt.appliedDataSeq) continue;
+      rt.appliedDataSeq = item.sequence;
+      if (item.payload?.state && typeof item.payload.state === "object" && !Array.isArray(item.payload.state)) {
+        Object.assign(stateUpdates, item.payload.state);
+      }
+    }
+    rt.handle.update(rt.effectiveSpec, Object.keys(stateUpdates).length ? stateUpdates : undefined);
+    requestAnimationFrame(() => relocatePanelComments());
+  };
+  if (specRuntime) {
+    applyNow(specRuntime);
+    return;
+  }
+  if (!specLoading) {
+    specLoading = import("./spec.js")
+      .then((mod) => {
+        const handle = mod.mountSpecRenderer(container, { onAction: sendAction });
+        specRuntime = { mod, handle, version: 0, appliedPatches: 0, appliedDataSeq: 0, effectiveSpec: null };
+        if (state.spec) applyNow(specRuntime);
+      })
+      .catch((error) => {
+        specLoading = null;
+        setStatus(`spec load error: ${error.message}`);
+      });
+  }
 }
 
 function el(tag, attrs = {}, text) {
@@ -246,7 +303,7 @@ function panelElement(panel) {
 
 // Page mode: one sandboxed frame per page version. Agent HTML never touches this document.
 function syncFrame() {
-  $("#panels").hidden = Boolean(state.html);
+  $("#panels").hidden = Boolean(state.html || state.spec);
   if (!state.html) {
     frame?.element.remove();
     frame = null;
@@ -435,13 +492,18 @@ function relocateComments(rects) {
   }
 }
 
+function hostRoot() {
+  return state.spec ? $("#spec-root") : $("#panels");
+}
+
 function relocatePanelComments() {
   const rects = {};
+  const root = hostRoot();
   for (const comment of comments) {
     if (!comment.selector || isCleared(state, comment)) continue;
     let node = null;
     try {
-      node = $("#panels").querySelector(comment.selector); // stored selectors may come from a page
+      node = root.querySelector(comment.selector); // stored selectors may come from a page
     } catch {}
     if (node) rects[comment.id] = regionOfRect(node.getBoundingClientRect());
   }
@@ -589,7 +651,7 @@ $("#comment").onclick = async () => {
     }
   }
   const selection = window.getSelection();
-  if (selection && !selection.isCollapsed && $("#panels").contains(selection.anchorNode)) {
+  if (selection && !selection.isCollapsed && hostRoot().contains(selection.anchorNode)) {
     const region = regionOfRect(selection.getRangeAt(0).getBoundingClientRect());
     const text = selection.toString();
     selection.removeAllRanges();
@@ -626,10 +688,11 @@ function closeTopLayer() {
   else if ($("#comments-drawer").classList.contains("open")) setDrawer(false);
 }
 
-// Panel mode picks host elements; page mode picks inside the frame (helper.js).
+// Panel/spec mode picks host elements; page mode picks inside the frame (helper.js).
 function panelPath(node) {
+  const root = hostRoot();
   const parts = [];
-  for (; node && node !== $("#panels"); node = node.parentElement) {
+  for (; node && node !== root; node = node.parentElement) {
     if (node.dataset.panel) {
       parts.unshift(`[data-panel="${CSS.escape(node.dataset.panel)}"]`);
       return parts.join(" > ");
@@ -648,7 +711,7 @@ function describeHost(node) {
     id: node.id || "",
     classes: node.getAttribute("class") || "",
     text: node.textContent.trim().replace(/\s+/g, " ").slice(0, 300),
-    panel: node.closest("[data-panel]")?.dataset.panel || "",
+    panel: node.closest("[data-panel]")?.dataset.panel || node.closest("[data-spec-type]")?.dataset.specType || "",
   };
 }
 
@@ -663,24 +726,26 @@ function hoverHost(node) {
 function pickHost(node) {
   openComposer(regionOfRect(node.getBoundingClientRect()), "", null, describeHost(node));
 }
-$("#panels").addEventListener("mouseover", (event) => {
-  if (mode !== "element" || state.html || event.target === $("#panels")) return;
-  narrower = [];
-  hoverHost(event.target);
-});
-$("#panels").addEventListener("click", (event) => {
-  if (mode !== "element" || state.html || event.target === $("#panels")) return;
-  event.preventDefault();
-  event.stopPropagation();
-  pickHost(hovered?.isConnected && hovered.contains(event.target) ? hovered : event.target);
-}, true);
+for (const rootEl of [$("#panels"), $("#spec-root")]) {
+  rootEl.addEventListener("mouseover", (event) => {
+    if (mode !== "element" || state.html || event.target === rootEl) return;
+    narrower = [];
+    hoverHost(event.target);
+  });
+  rootEl.addEventListener("click", (event) => {
+    if (mode !== "element" || state.html || event.target === rootEl) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pickHost(hovered?.isConnected && hovered.contains(event.target) ? hovered : event.target);
+  }, true);
+}
 
 // Keys while picking: ArrowUp/ArrowDown widen or narrow the outline, Enter picks it.
 function pickKey(key) {
   if (state.html) return toFrame({ kind: "pick-key", key });
   if (!hovered?.isConnected) return;
   const parent = hovered.parentElement;
-  if (key === "ArrowUp" && parent && parent !== $("#panels")) {
+  if (key === "ArrowUp" && parent && parent !== hostRoot()) {
     narrower.push(hovered);
     hoverHost(parent);
   } else if (key === "ArrowDown" && narrower.length) {

@@ -169,3 +169,24 @@ test("data from a tool does not take the page (comments still reach the renderer
   assert.equal(state.source, "ep_agent");
   assert.equal(state.data.length, 1);
 });
+
+test("spec mode: render sets spec and clears html/panels; patch appends json patches", () => {
+  const spec = { root: "r", elements: { r: { type: "Stat", props: { value: 1 }, children: [] } } };
+  let state = applyMessage(emptyState(), msg(1, "canvas.render.v1", { title: "Metrics", spec }));
+  assert.deepEqual(state.spec, spec);
+  assert.equal(state.html, null);
+  assert.deepEqual(state.panels, []);
+  assert.equal(state.version, 1);
+
+  const patch = { op: "replace", path: "/elements/r/props/value", value: 2 };
+  state = applyMessage(state, msg(2, "canvas.patch.v1", { patches: [patch] }));
+  const dataPatch = { op: "replace", path: "/elements/r/props/value", value: 3 };
+  state = applyMessage(state, msg(3, "canvas.data.v1", { patches: [dataPatch] }, { from: "ep_tool" }));
+  assert.deepEqual(state.specPatches, [patch, dataPatch]);
+
+  // Switching back to html clears spec and accumulated patches
+  state = applyMessage(state, msg(4, "canvas.render.v1", { html: "<p>hi</p>" }));
+  assert.equal(state.spec, null);
+  assert.deepEqual(state.specPatches, []);
+  assert.equal(state.html, "<p>hi</p>");
+});

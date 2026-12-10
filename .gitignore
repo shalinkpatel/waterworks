@@ -13,6 +13,8 @@
 # Temporary files, for example, from tests.
 /tmp/
 /node_modules/
+canvas-ui/node_modules/
+canvas-ui/dist/
 
 # If the VM crashes, it generates a dump, let's ignore it too.
 erl_crash.dump
