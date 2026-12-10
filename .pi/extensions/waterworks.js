@@ -443,8 +443,24 @@ export default function waterworks(pi) {
       const id = response.endpoint.id;
       canvases.add(id);
       // The URL carries the canvas token, so it goes to the user, never into the model transcript.
-      const url = `${baseUrl}/canvas#${new URLSearchParams({ endpoint: id, token: response.token })}`;
-      ctx?.ui?.notify(`Canvas: ${url}`, "info");
+      const suffix = `/canvas#${new URLSearchParams({ endpoint: id, token: response.token })}`;
+      const url = `${baseUrl}${suffix}`;
+      let externalBase = process.env.WW_PUBLIC_URL?.replace(/\/$/, "");
+      if (!externalBase) {
+        try {
+          const { node } = await request("GET", "/v1/health");
+          const host = typeof node === "string" && node.includes("@") ? node.split("@")[1] : "";
+          const parsed = new URL(baseUrl);
+          if (host && !["nohost", "localhost", "127.0.0.1", "::1", parsed.hostname].includes(host)) {
+            parsed.hostname = host;
+            externalBase = parsed.origin;
+          }
+        } catch {}
+      }
+      const notice = externalBase && externalBase !== baseUrl
+        ? `Canvas: ${url}\nExternal: ${externalBase}${suffix}`
+        : `Canvas: ${url}`;
+      ctx?.ui?.notify(notice, "info");
       if (process.platform === "darwin" && process.env.WW_OPEN_BROWSER !== "0") execFile("open", [url]);
       return {
         content: [{ type: "text", text: JSON.stringify({ endpoint_id: id, opened_for_user: true }) }],
