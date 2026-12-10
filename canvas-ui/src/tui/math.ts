@@ -50,6 +50,14 @@ export interface MathRaster {
 const imageCache = new Map<string, MathRaster | null>();
 const MAX_CACHE = 128;
 
+function cacheSet(key: string, value: MathRaster | null): void {
+  if (imageCache.size >= MAX_CACHE && !imageCache.has(key)) {
+    const oldest = imageCache.keys().next().value;
+    if (oldest !== undefined) imageCache.delete(oldest);
+  }
+  imageCache.set(key, value);
+}
+
 function parseEx(svg: string, attr: "width" | "height"): number {
   const m = new RegExp(`\\b${attr}="([0-9.]+)ex"`).exec(svg);
   const val = m ? Number(m[1]) : NaN;
@@ -112,7 +120,7 @@ export function renderMathImage(
     const html = adaptor.outerHTML(node);
     const match = /<svg\b[\s\S]*?<\/svg>/.exec(html);
     if (!match || match[0].includes('data-mml-node="merror"')) {
-      imageCache.set(key, null);
+      cacheSet(key, null);
       return null;
     }
     const rawSvg = match[0].replace(/currentColor/g, color);
@@ -136,14 +144,10 @@ export function renderMathImage(
       widthEx,
       heightEx,
     };
-    if (imageCache.size >= MAX_CACHE) {
-      const oldest = imageCache.keys().next().value;
-      if (oldest !== undefined) imageCache.delete(oldest);
-    }
-    imageCache.set(key, raster);
+    cacheSet(key, raster);
     return raster;
   } catch {
-    imageCache.set(key, null);
+    cacheSet(key, null);
     return null;
   }
 }

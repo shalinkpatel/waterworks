@@ -83,10 +83,13 @@ export function applyMessage(state, message) {
     }
 
     // Data never changes who owns the page: a tool can stream into a canvas an agent rendered,
-    // and comments still reach the agent.
+    // and comments still reach the agent. Spec patches on data messages stay in arrival order.
     case "canvas.data.v1":
       return {
         ...next,
+        specPatches: next.spec && Array.isArray(payload.patches)
+          ? [...next.specPatches, ...payload.patches]
+          : next.specPatches,
         data: [...next.data, { id: message.id, sequence: message.sequence, payload }].slice(-MAX_DATA),
       };
 

@@ -2,10 +2,10 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createStateStore, type Spec, type StateModel, type StateStore } from "@json-render/core";
 import { JSONUIProvider, Renderer } from "@json-render/react";
-import { applyPatches, panelsToSpec } from "../catalog";
+import { applyPatches } from "../catalog";
 import { webRegistry } from "./registry";
 
-export { applyPatches, panelsToSpec };
+export { applyPatches };
 
 // Warm editorial report palette & typography matching deep-mesa-a3tm (light + dark).
 const SPEC_STYLES = `
@@ -183,7 +183,6 @@ export interface SpecMountOptions {
 
 export interface SpecHandle {
   update: (spec: Spec | null, stateUpdates?: Record<string, unknown>) => void;
-  unmount: () => void;
 }
 
 export function mountSpecRenderer(container: HTMLElement, options: SpecMountOptions): SpecHandle {
@@ -196,10 +195,10 @@ export function mountSpecRenderer(container: HTMLElement, options: SpecMountOpti
     canvasAction: (params: Record<string, unknown>) => {
       const { action, to, data, ...rest } = params || {};
       options.onAction({
-        action: typeof action === "string" ? action : "action",
-        ...(typeof to === "string" && to ? { to } : {}),
         ...(data && typeof data === "object" ? data : {}),
         ...rest,
+        action: typeof action === "string" ? action : "action",
+        ...(typeof to === "string" && to ? { to } : {}),
         state: store.getSnapshot(),
       });
     },
@@ -241,9 +240,6 @@ export function mountSpecRenderer(container: HTMLElement, options: SpecMountOpti
         if (Object.keys(merged).length > 0) store.update(merged);
       }
       renderTree(spec);
-    },
-    unmount() {
-      root.unmount();
     },
   };
 }

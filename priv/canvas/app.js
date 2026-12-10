@@ -161,31 +161,53 @@ function syncSpec() {
   const container = $("#spec-root");
   container.hidden = !state.spec;
   if (!state.spec) {
-    specRuntime?.handle.update(null);
+    if (specRuntime) {
+      specRuntime.version = 0;
+      specRuntime.appliedPatches = 0;
+      specRuntime.appliedDataSeq = 0;
+      specRuntime.effectiveSpec = null;
+      specRuntime.handle.update(null);
+    }
     return;
   }
-  const applyNow = ({ mod, handle }) => {
-    const patches = [...state.specPatches];
+  const applyNow = (rt) => {
+    if (rt.version !== state.version || !rt.effectiveSpec) {
+      rt.version = state.version;
+      rt.appliedPatches = 0;
+      rt.appliedDataSeq = 0;
+      rt.effectiveSpec = state.spec;
+    }
+    if (state.specPatches.length > rt.appliedPatches) {
+      const delta = state.specPatches.slice(rt.appliedPatches);
+      rt.effectiveSpec = rt.mod.applyPatches(rt.effectiveSpec, delta);
+      rt.appliedPatches = state.specPatches.length;
+    }
     const stateUpdates = {};
     for (const item of state.data) {
-      if (Array.isArray(item.payload?.patches)) patches.push(...item.payload.patches);
+      if (item.sequence <= rt.appliedDataSeq) continue;
+      rt.appliedDataSeq = item.sequence;
       if (item.payload?.state && typeof item.payload.state === "object" && !Array.isArray(item.payload.state)) {
         Object.assign(stateUpdates, item.payload.state);
       }
     }
-    const effective = patches.length ? mod.applyPatches(state.spec, patches) : state.spec;
-    handle.update(effective, Object.keys(stateUpdates).length ? stateUpdates : undefined);
+    rt.handle.update(rt.effectiveSpec, Object.keys(stateUpdates).length ? stateUpdates : undefined);
+    requestAnimationFrame(() => relocatePanelComments());
   };
   if (specRuntime) {
     applyNow(specRuntime);
     return;
   }
   if (!specLoading) {
-    specLoading = import("./spec.js").then((mod) => {
-      const handle = mod.mountSpecRenderer(container, { onAction: sendAction });
-      specRuntime = { mod, handle };
-      if (state.spec) applyNow(specRuntime);
-    });
+    specLoading = import("./spec.js")
+      .then((mod) => {
+        const handle = mod.mountSpecRenderer(container, { onAction: sendAction });
+        specRuntime = { mod, handle, version: 0, appliedPatches: 0, appliedDataSeq: 0, effectiveSpec: null };
+        if (state.spec) applyNow(specRuntime);
+      })
+      .catch((error) => {
+        specLoading = null;
+        setStatus(`spec load error: ${error.message}`);
+      });
   }
 }
 

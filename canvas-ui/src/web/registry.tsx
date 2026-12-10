@@ -67,7 +67,7 @@ function highlightText(text: string, query?: string): React.ReactNode {
 
 function renderInlineMarkdown(line: string): React.ReactNode {
   const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\\\([^)]+\\\)|\$[^$\n]+\$|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
+  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\\\(.+?\\\)|\$[^$\n]+\$|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;

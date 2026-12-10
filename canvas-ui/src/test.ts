@@ -49,7 +49,7 @@ test("panelsToSpec converts all 5 legacy panel kinds into a valid Spec", () => {
   assert.equal(spec.elements["panel:p5:text"].type, "Text");
 });
 
-test("applyPatches applies RFC 6902 patches without mutating input", () => {
+test("applyPatches applies RFC 6902 patches without mutating input and skips malformed patches", () => {
   const base: Spec = {
     root: "root",
     elements: {
@@ -59,6 +59,7 @@ test("applyPatches applies RFC 6902 patches without mutating input", () => {
   };
   const next = applyPatches(base, [
     { op: "replace", path: "/elements/root/props/value", value: 99 },
+    { op: "remove", path: "/elements/nonexistent/deep/path" },
     { op: "replace", path: "/state/filter", value: "errors" },
   ]);
   assert.equal((base.elements.root.props as Record<string, unknown>).value, 10);

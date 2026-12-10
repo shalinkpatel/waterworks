@@ -292,11 +292,15 @@ export function panelsToSpec(panels: LegacyPanel[], title?: string): Spec {
   return { root: "root", elements };
 }
 
-/** Applies a list of RFC 6902 JSON patches to a Spec without mutating the caller's object. */
+/** Applies a list of RFC 6902 JSON patches to a Spec without mutating the caller's object; skips malformed patches. */
 export function applyPatches(spec: Spec, patches: readonly JsonPatch[]): Spec {
   const next = structuredClone(spec);
   for (const patch of patches) {
-    applySpecPatch(next, patch);
+    try {
+      applySpecPatch(next, patch);
+    } catch {
+      // Skip malformed patch so a single bad message cannot break replay or live updates.
+    }
   }
   return next;
 }

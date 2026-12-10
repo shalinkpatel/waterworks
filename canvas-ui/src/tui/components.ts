@@ -310,7 +310,7 @@ const Callout = (ctx: ComponentRenderContext) => {
   }
 };
 
-const INLINE_MATH_RE = /(\\\([^)]+\\\)|\$[^$\n]+\$)/g;
+const INLINE_MATH_RE = /(\\\(.+?\\\)|\$[^$\n]+\$)/g;
 
 /** Draws a single terminal line with inline `$...$` / `\(...\)` LaTeX segments typeset via Kitty graphics. */
 function drawInlineMathLine(

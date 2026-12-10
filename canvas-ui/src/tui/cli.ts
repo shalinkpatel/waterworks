@@ -229,9 +229,9 @@ async function main() {
         const target = typeof to === "string" && to ? to : source;
         if (!target) return;
         sendOverSocket(target, "canvas.action.v1", {
-          action: typeof action === "string" ? action : "action",
           ...(data && typeof data === "object" ? data : {}),
           ...rest,
+          action: typeof action === "string" ? action : "action",
           state: ctx.state,
           canvas: { title, sequence, version },
         });
@@ -295,14 +295,15 @@ async function main() {
       case "canvas.render.v1": {
         source = msg.from;
         if (typeof payload.title === "string") title = payload.title;
-        version += 1;
         if (payload.spec && typeof payload.spec === "object") {
+          version += 1;
           legacyPanels = [];
           currentSpec = payload.spec as Spec;
         } else if (Array.isArray(payload.panels)) {
           legacyPanels = payload.panels as LegacyPanel[];
           currentSpec = panelsToSpec(legacyPanels, title);
         } else if (typeof payload.html === "string") {
+          version += 1;
           legacyPanels = [];
           currentSpec = {
             root: "html_notice",
