@@ -69,9 +69,9 @@ export interface CommentEntry {
   region: Region;
   replies: string[];
   cleared?: boolean;
-  /** Element key to pin the comment marker to across TUI scrolls. */
-  anchorKey?: string;
-  /** Scroll index at which an area comment was placed. */
+  /** Content element keys to pin the comment marker to across TUI scrolls (live union rect). */
+  anchorKeys?: string[];
+  /** Scroll index fallback for empty-area comments with no hit elements. */
   scrollIdx?: number;
 }
 
@@ -575,10 +575,15 @@ const Equation = (ctx: ComponentRenderContext) => {
     maxWidthPx: inner.columns * 18,
   });
   if (raster && remainingTotal >= 1) {
-    const naturalRows = Math.max(3, Math.min(5, Math.round(raster.heightEx * 0.65)));
-    const imgRows = Math.min(remainingTotal, naturalRows);
-    const imgCols = Math.min(inner.columns, Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * imgRows * 2.0)));
-    drawImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image);
+    // Constant 2.0 ex/row font scale matching padDisplayViewBox so every display equation shares identical font size.
+    const naturalRows = Math.max(1, Math.min(8, Math.round(raster.heightEx / 2.0)));
+    const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
+    // Scale down uniformly only if the equation exceeds inner.columns or remainingTotal.
+    const scale = Math.min(1, inner.columns / naturalCols, remainingTotal / naturalRows);
+    const imgRows = Math.max(1, Math.round(naturalRows * scale));
+    const imgCols = Math.min(inner.columns, Math.max(4, Math.round(naturalCols * scale)));
+    const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+    drawImage(ctx.frame, { x: xOff, y: row, columns: imgCols, rows: imgRows }, raster.image);
     row += imgRows;
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, latex, { ...ctx.frame.theme.primary, bold: true }, inner);
@@ -608,7 +613,7 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
   const hasCap = typeof props.caption === "string" && Boolean(props.caption);
   const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
-  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(1400, inner.columns * 12) });
+  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(3400, inner.columns * 28) });
   if (raster && availRows >= 1) {
     // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
@@ -1090,7 +1095,10 @@ function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): n
     }
     case "Equation": {
       const vars = Array.isArray(np.vars) ? np.vars.length : 0;
-      return Math.min(14, 6 + vars + (np.prose ? 2 : 0) + (np.note ? 1 : 0));
+      const lx = String(np.latex ?? "");
+      const eqRows = lx.includes("\\begin{aligned}") || lx.includes("\\begin{cases}") ? 6
+        : lx.includes("\\underbrace") || lx.includes("\\frac") ? 5 : 3;
+      return Math.min(14, 2 + eqRows + vars + (np.prose ? 2 : 0) + (np.note ? 1 : 0));
     }
     case "Figure":
     case "Plot":
@@ -1234,14 +1242,27 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
     }
   }
 
-  // Draw thatched bounding boxes + numbered badges pinned to their content element / scroll position
+  // Draw thatched bounding boxes + numbered badges pinned to their live scrolled content rects
   if (bridge && bridge.comments.length > 0) {
     bridge.comments.forEach((c, idx) => {
       if (c.cleared) return;
-      if (c.anchorKey) {
-        const hit = bridge.hits.find((h) => h.key === c.anchorKey);
-        if (!hit) return; // anchored content is currently scrolled off-screen
-        drawRegionBox(ctx.frame, hit.rect, bodyRect, { border: "rounded", hatch: true, badge: `#${idx + 1}` });
+      if (c.anchorKeys && c.anchorKeys.length > 0) {
+        const keySet = new Set(c.anchorKeys);
+        const matched = bridge.hits.filter((h) => keySet.has(h.key));
+        if (matched.length === 0) return; // anchored content scrolled completely off-screen
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const h of matched) {
+          x0 = Math.min(x0, h.rect.x);
+          y0 = Math.min(y0, h.rect.y);
+          x1 = Math.max(x1, h.rect.x + h.rect.columns);
+          y1 = Math.max(y1, h.rect.y + h.rect.rows);
+        }
+        drawRegionBox(
+          ctx.frame,
+          { x: x0, y: y0, columns: Math.max(1, x1 - x0), rows: Math.max(1, y1 - y0) },
+          bodyRect,
+          { border: "rounded", hatch: true, badge: `#${idx + 1}` },
+        );
         return;
       }
       if (c.scrollIdx !== undefined && c.scrollIdx !== curScrollIdx) return;

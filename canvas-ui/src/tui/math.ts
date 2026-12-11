@@ -79,23 +79,25 @@ function normalizeInlineViewBox(svg: string, widthEx: number, heightEx: number, 
   return { svg: patched, widthEx, heightEx: minHeightEx };
 }
 
-function padDisplayViewBox(svg: string, widthEx: number, heightEx: number): { svg: string; widthEx: number; heightEx: number } {
+/** Pads a display SVG viewBox symmetrically to an exact target heightEx so every display equation renders at the exact same font size (constant ex/row). */
+function padDisplayViewBox(svg: string, widthEx: number, heightEx: number, exPerRow = 2.0): { svg: string; widthEx: number; heightEx: number } {
   const vb = /\bviewBox="([^"]+)"/.exec(svg);
   if (!vb) return { svg, widthEx, heightEx };
   const parts = vb[1].trim().split(/\s+/).map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return { svg, widthEx, heightEx };
   const [vx, vy, vw, vh] = parts;
-  const padY = vh * 0.10;
-  const padX = vw * 0.02;
-  const newVh = vh + padY * 2;
+  const rows = Math.max(1, Math.ceil((heightEx + 0.3) / exPerRow));
+  const targetHeightEx = rows * exPerRow;
+  const newVh = vh * (targetHeightEx / Math.max(0.1, heightEx));
+  const padY = (newVh - vh) / 2;
+  const padX = vw * 0.015;
   const newVw = vw + padX * 2;
-  const scaleY = newVh / vh;
   const scaleX = newVw / vw;
   const patched = svg
     .replace(/\bviewBox="[^"]+"/, `viewBox="${(vx - padX).toFixed(1)} ${(vy - padY).toFixed(1)} ${newVw.toFixed(1)} ${newVh.toFixed(1)}"`)
     .replace(/\bwidth="[0-9.]+ex"/, `width="${(widthEx * scaleX).toFixed(3)}ex"`)
-    .replace(/\bheight="[0-9.]+ex"/, `height="${(heightEx * scaleY).toFixed(3)}ex"`);
-  return { svg: patched, widthEx: widthEx * scaleX, heightEx: heightEx * scaleY };
+    .replace(/\bheight="[0-9.]+ex"/, `height="${targetHeightEx.toFixed(3)}ex"`);
+  return { svg: patched, widthEx: widthEx * scaleX, heightEx: targetHeightEx };
 }
 
 /**
@@ -109,7 +111,7 @@ export function renderMathImage(
   if (!trimmed) return null;
   const display = opts.display ?? true;
   const color = opts.color ?? "#0f766e";
-  const maxWidthPx = Math.max(120, Math.min(1600, Math.round(opts.maxWidthPx ?? 720)));
+  const maxWidthPx = Math.max(160, Math.min(2800, Math.round(opts.maxWidthPx ?? 1200)));
   const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
   if (imageCache.has(key)) return imageCache.get(key) ?? null;
 
@@ -240,7 +242,7 @@ export function renderSvgImage(
 ): SvgRaster | null {
   const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
   if (!m) return null;
-  const maxWidthPx = Math.max(160, Math.min(1800, Math.round(opts.maxWidthPx ?? 1100)));
+  const maxWidthPx = Math.max(320, Math.min(3600, Math.round(opts.maxWidthPx ?? 2400)));
   let svg = m[0]
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")

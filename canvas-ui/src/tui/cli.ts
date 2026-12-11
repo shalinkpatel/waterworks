@@ -285,11 +285,13 @@ async function main() {
           id,
         );
         const anchor = draft.element?.id || draft.panels.map((p) => p.id).join(", ") || "area";
-        const anchorKey = draft.element?.id || (draft.panels.length === 1 ? draft.panels[0].id : undefined);
+        const rawKeys = draft.element?.id ? [draft.element.id] : draft.panels.map((p) => p.id);
+        const contentKeys = rawKeys.filter((k) => k !== "header");
+        const anchorKeys = contentKeys.length > 0 ? contentKeys : rawKeys;
         const scrollIdx = Number(ctx.state.__wwScrollIdx ?? 0);
         comments = [
           ...comments,
-          { id, target: anchor, text: textVal, region: draft.region, replies: [], anchorKey, scrollIdx },
+          { id, target: anchor, text: textVal, region: draft.region, replies: [], anchorKeys, scrollIdx },
         ];
         bridge.comments = comments;
         refresh();
