@@ -285,6 +285,7 @@ const customComponentDefinitions = {
         label: z.string().optional(),
       })).optional(),
       caption: z.string().optional(),
+      maxWidthPct: z.number().optional(),
       size: z.number().optional(),
     }),
     slots: [],

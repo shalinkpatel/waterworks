@@ -80,8 +80,10 @@ function normalizeInlineViewBox(svg: string, widthEx: number, heightEx: number, 
   return { svg: patched, widthEx, heightEx: minHeightEx };
 }
 
+export const DISPLAY_MATH_EX_PER_ROW = 1.65;
+
 /** Pads a display SVG viewBox symmetrically to an exact target heightEx so every display equation renders at the exact same font size (constant ex/row). */
-function padDisplayViewBox(svg: string, widthEx: number, heightEx: number, exPerRow = 2.0): { svg: string; widthEx: number; heightEx: number } {
+function padDisplayViewBox(svg: string, widthEx: number, heightEx: number, exPerRow = DISPLAY_MATH_EX_PER_ROW): { svg: string; widthEx: number; heightEx: number } {
   const vb = /\bviewBox="([^"]+)"/.exec(svg);
   if (!vb) return { svg, widthEx, heightEx };
   const parts = vb[1].trim().split(/\s+/).map(Number);
@@ -112,7 +114,7 @@ export function renderMathImage(
   if (!trimmed) return null;
   const display = opts.display ?? true;
   const color = opts.color ?? "#0f766e";
-  const maxWidthPx = Math.max(160, Math.min(2800, Math.round(opts.maxWidthPx ?? 1200)));
+  const maxWidthPx = Math.max(160, Math.min(3200, Math.round(opts.maxWidthPx ?? 1600)));
   const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
   if (imageCache.has(key)) return imageCache.get(key) ?? null;
 
@@ -138,7 +140,7 @@ export function renderMathImage(
     const { svg, widthEx, heightEx } = normalized;
     const { Resvg } = getResvg();
     const resvg = new Resvg(svg, {
-      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(32, Math.round(widthEx * 32))) },
+      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(48, Math.round(widthEx * 56))) },
       font: { loadSystemFonts: false },
     });
     const rendered = resvg.render();

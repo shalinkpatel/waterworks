@@ -27,7 +27,7 @@ import {
 import { formatNumber } from "../catalog";
 import { buildHyperedgeGadget, renderFlowGraphSvg, solveExactMinCut, type FlowGraphProps } from "../flow";
 import { renderPlotSvg, type PlotProps } from "../plot";
-import { drawCachedImage, renderMathImage, renderSvgImage } from "./math";
+import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage, renderSvgImage } from "./math";
 
 export const wwTuiTheme: Theme = {
   ...defaultTheme,
@@ -449,7 +449,7 @@ function drawInlineMathLine(
     const raster = renderMathImage(latex, {
       display: false,
       color: "#2dd4bf",
-      maxWidthPx: 480,
+      maxWidthPx: 960,
     });
     if (raster) {
       const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
@@ -574,11 +574,11 @@ const Equation = (ctx: ComponentRenderContext) => {
   const raster = renderMathImage(latex, {
     display: true,
     color: "#2dd4bf",
-    maxWidthPx: 1400,
+    maxWidthPx: 2600,
   });
   if (raster && remainingTotal >= 1) {
-    // Content sizes height at constant 2.0 ex/row; only scales down if wider than inner.columns.
-    const naturalRows = Math.max(1, Math.round(raster.heightEx / 2.0));
+    // Content sizes height at constant DISPLAY_MATH_EX_PER_ROW; only scales down if wider than inner.columns.
+    const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
     const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
     const scale = Math.min(1, inner.columns / naturalCols, remainingTotal / naturalRows);
     const imgRows = Math.max(1, Math.ceil(naturalRows * scale));
@@ -719,6 +719,7 @@ const Details = (ctx: ComponentRenderContext) => {
 const Plot = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as unknown as PlotProps;
   const svg = renderPlotSvg(props);
+  const raw = ctx.node.props as Record<string, unknown>;
   Figure({
     ...ctx,
     node: {
@@ -727,6 +728,7 @@ const Plot = (ctx: ComponentRenderContext) => {
         title: props.title,
         subtitle: props.subtitle,
         tag: props.tag,
+        maxWidthPct: raw.maxWidthPct,
         tagTone: props.tagTone,
         caption: props.caption,
         svg,
@@ -978,6 +980,13 @@ const FlowGraph = (ctx: ComponentRenderContext) => {
     edges: (props.edges as FlowGraphProps["edges"]) || [],
   };
   const capSig = he ? `${he.w_e}|${he.l1}|${he.l2}` : "static";
+  const pct = typeof props.maxWidthPct === "number" ? Math.max(15, Math.min(100, props.maxWidthPct)) : 100;
+  const cardRect = pct < 100
+    ? (() => {
+        const w = Math.max(36, Math.floor((ctx.rect.columns * pct) / 100));
+        return { x: ctx.rect.x + Math.floor((ctx.rect.columns - w) / 2), y: ctx.rect.y, columns: w, rows: ctx.rect.rows };
+      })()
+    : ctx.rect;
   flowGraphPrimitive.Root(
     ctx.frame,
     {
@@ -990,7 +999,7 @@ const FlowGraph = (ctx: ComponentRenderContext) => {
       stateKey: `/__wwFlowT_${ctx.node.key}`,
       session: ctx.session,
     },
-    (root) => flowGraphPrimitive.Body(root, ctx.rect),
+    (root) => flowGraphPrimitive.Body(root, cardRect),
   );
 };
 
@@ -1350,9 +1359,9 @@ function svgAspect(svg?: unknown, fallback?: unknown): number {
 
 /** Exact intrinsic row height of a display equation given horizontal inner column budget. */
 function measureEquationRows(latex: string, innerCols: number): number {
-  const raster = renderMathImage(latex, { display: true, color: "#2dd4bf", maxWidthPx: 1400 });
+  const raster = renderMathImage(latex, { display: true, color: "#2dd4bf", maxWidthPx: 2600 });
   if (!raster) return 2;
-  const naturalRows = Math.max(1, Math.round(raster.heightEx / 2.0));
+  const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
   const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
   const hScale = Math.min(1, innerCols / naturalCols);
   return Math.max(1, Math.ceil(naturalRows * hScale));
@@ -1385,9 +1394,7 @@ function estimateNodeRows(
     case "Plot":
     case "FlowGraph": {
       // Content aspect ratio sizes the container vertically given horizontal innerCols!
-      const pct = node.type === "Figure" && typeof np.maxWidthPct === "number"
-        ? Math.max(15, Math.min(100, np.maxWidthPct))
-        : 100;
+      const pct = typeof np.maxWidthPct === "number" ? Math.max(15, Math.min(100, np.maxWidthPct)) : 100;
       const effInnerCols = Math.max(20, Math.floor((cols * pct) / 100) - 4);
       const fallbackAsp = node.type === "FlowGraph" ? 920 / 310 : node.type === "Plot"
         ? (typeof np.width === "number" && typeof np.height === "number" ? np.width / (np.height + 28) : 920 / 368)
