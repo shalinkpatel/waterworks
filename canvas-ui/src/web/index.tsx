@@ -225,8 +225,11 @@ const SPEC_STYLES = `
 
 .ww-eq-box { display: flex; flex-direction: column; }
 .ww-eq-prose { font-size: 12.5px; color: var(--ww-muted); margin: 0 0 8px; line-height: 1.45; }
-.ww-eq-math { overflow-x: auto; overflow-y: hidden; margin: 6px 0; font-size: 1.08rem; }
-.ww-math-display math { display: block; margin: 0.25rem auto; }
+.ww-eq-math { overflow-x: auto; overflow-y: hidden; margin: 6px 0; font-size: 1.08rem; color: var(--ww-text); }
+.ww-math-display { display: block; text-align: center; margin: 0.25rem 0; }
+.ww-math-display svg { display: inline-block; max-width: 100%; height: auto; vertical-align: middle; }
+.ww-math-inline { display: inline-block; vertical-align: baseline; }
+.ww-math-inline svg { display: inline-block; vertical-align: -0.18em; }
 .ww-var-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ww-border); font-size: 11.5px; color: var(--ww-muted); line-height: 1.45; }
 .ww-eq-note { font-family: var(--ww-mono); font-size: 11px; color: var(--ww-faint); margin-top: 6px; }
 

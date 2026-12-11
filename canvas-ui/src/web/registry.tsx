@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import katex from "katex";
+import { mathjax } from "mathjax-full/js/mathjax.js";
+import { TeX } from "mathjax-full/js/input/tex.js";
+import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
+import { SVG } from "mathjax-full/js/output/svg.js";
+import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
+import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
+import { SafeHandler } from "mathjax-full/js/ui/safe/SafeHandler.js";
 import {
   useBoundProp,
   type ComponentRegistry,
@@ -7,14 +13,41 @@ import {
 } from "@json-render/react";
 import { computeLinePaths, formatNumber } from "../catalog";
 
+// Real MathJax v3 SVG typesetting (self-contained TeX vector glyphs, zero external fonts/CDN).
+const mjAdaptor = liteAdaptor();
+SafeHandler(RegisterHTMLHandler(mjAdaptor));
+const mjDisabled = new Set(["html", "noerrors", "noundefined"]);
+const mjPackages = (AllPackages as string[]).filter((n) => !mjDisabled.has(n));
+const mjInput = new TeX({ packages: mjPackages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
+const mjOutput = new SVG({ fontCache: "none", mtextInheritFont: true });
+const mjDoc = mathjax.document("", {
+  InputJax: mjInput,
+  OutputJax: mjOutput,
+  safeOptions: { allow: { URLs: "none", classes: "safe", cssIDs: "safe", styles: "none" } },
+});
+const mathSvgCache = new Map<string, string>();
+
+function renderMathJaxSvg(latex: string, display: boolean): string {
+  const key = `${display ? 1 : 0}\0${latex}`;
+  const cached = mathSvgCache.get(key);
+  if (cached !== undefined) return cached;
+  let out = "";
+  try {
+    mjInput.reset();
+    const node = mjDoc.convert(latex, { display });
+    const html = mjAdaptor.outerHTML(node);
+    const m = /<svg\b[\s\S]*?<\/svg>/.exec(html);
+    out = m ? m[0] : latex;
+  } catch {
+    out = latex;
+  }
+  if (mathSvgCache.size > 512) mathSvgCache.clear();
+  mathSvgCache.set(key, out);
+  return out;
+}
+
 function MathHtml({ latex, display = false }: { latex: string; display?: boolean }) {
-  const html = katex.renderToString(latex, {
-    displayMode: display,
-    output: "mathml",
-    throwOnError: false,
-    strict: false,
-    trust: false,
-  });
+  const html = renderMathJaxSvg(latex, display);
   return <span className={display ? "ww-math-display" : "ww-math-inline"} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
