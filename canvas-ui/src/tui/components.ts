@@ -445,10 +445,11 @@ function drawInlineMathLine(
     const tok = match[0];
     const latex = tok.startsWith("\\(") ? tok.slice(2, -2) : tok.slice(1, -1);
     const remaining = limit - col;
+    // Fixed maxWidthPx so identical inline symbols ($u$, $w$, $\gamma$) always hit cache regardless of column!
     const raster = renderMathImage(latex, {
       display: false,
       color: "#2dd4bf",
-      maxWidthPx: Math.max(80, remaining * 16),
+      maxWidthPx: 480,
     });
     if (raster) {
       const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
@@ -569,18 +570,18 @@ const Equation = (ctx: ComponentRenderContext) => {
   const remainingTotal = Math.max(1, inner.y + inner.rows - row);
 
   const latex = String(props.latex ?? "");
+  // Fixed maxWidthPx so display equations keep one stable cache entry & Kitty image ID across scrolls.
   const raster = renderMathImage(latex, {
     display: true,
     color: "#2dd4bf",
-    maxWidthPx: inner.columns * 18,
+    maxWidthPx: 1400,
   });
   if (raster && remainingTotal >= 1) {
-    // Constant 2.0 ex/row font scale matching padDisplayViewBox so every display equation shares identical font size.
-    const naturalRows = Math.max(1, Math.min(8, Math.round(raster.heightEx / 2.0)));
+    // Content sizes height at constant 2.0 ex/row; only scales down if wider than inner.columns.
+    const naturalRows = Math.max(1, Math.round(raster.heightEx / 2.0));
     const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
-    // Scale down uniformly only if the equation exceeds inner.columns or remainingTotal.
     const scale = Math.min(1, inner.columns / naturalCols, remainingTotal / naturalRows);
-    const imgRows = Math.max(1, Math.round(naturalRows * scale));
+    const imgRows = Math.max(1, Math.ceil(naturalRows * scale));
     const imgCols = Math.min(inner.columns, Math.max(4, Math.round(naturalCols * scale)));
     const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
     drawCachedImage(ctx.frame, { x: xOff, y: row, columns: imgCols, rows: imgRows }, raster.image, raster.png);
@@ -613,7 +614,9 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
   const hasCap = typeof props.caption === "string" && Boolean(props.caption);
   const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
-  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(2600, inner.columns * 24) });
+  // Quantized Retina width (1800px for full-width, 1200px for half-width) for fast resvg + 100% cache hit stability.
+  const targetPx = inner.columns >= 80 ? 1800 : 1200;
+  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
   if (raster && availRows >= 1) {
     // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
@@ -1083,9 +1086,32 @@ const footerPrimitive = definePrimitive<Empty, Empty, FooterProps, FooterParts>(
   },
 });
 
+function svgAspect(svg?: unknown, fallback?: unknown): number {
+  if (typeof fallback === "number" && Number.isFinite(fallback) && fallback > 0.2) return fallback;
+  if (typeof svg === "string") {
+    const m = /\bviewBox="([^"]+)"/.exec(svg);
+    if (m) {
+      const p = m[1].trim().split(/\s+/).map(Number);
+      if (p.length === 4 && p[2] > 0 && p[3] > 0) return p[2] / p[3];
+    }
+  }
+  return 2.5;
+}
+
+/** Exact intrinsic row height of a display equation given horizontal inner column budget. */
+function measureEquationRows(latex: string, innerCols: number): number {
+  const raster = renderMathImage(latex, { display: true, color: "#2dd4bf", maxWidthPx: 1400 });
+  if (!raster) return 2;
+  const naturalRows = Math.max(1, Math.round(raster.heightEx / 2.0));
+  const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
+  const hScale = Math.min(1, innerCols / naturalCols);
+  return Math.max(1, Math.ceil(naturalRows * hScale));
+}
+
 function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): number {
   const np = (node.props || {}) as Record<string, unknown>;
   if (typeof np.size === "number" && np.size > 0) return Math.round(np.size);
+  const innerCols = Math.max(20, cols - 4);
   switch (node.type) {
     case "Header":
       return 5;
@@ -1094,17 +1120,25 @@ function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): n
       return Math.max(3, Math.min(8, Math.ceil(len / Math.max(20, cols - 6)) + 2));
     }
     case "Equation": {
+      // Content sizes the container vertically (horizontally bounded by innerCols).
       const vars = Array.isArray(np.vars) ? np.vars.length : 0;
-      const lx = String(np.latex ?? "");
-      const eqRows = lx.includes("\\begin{aligned}") || lx.includes("\\begin{cases}") ? 6
-        : lx.includes("\\underbrace") || lx.includes("\\frac") ? 5 : 3;
-      return Math.min(14, 2 + eqRows + vars + (np.prose ? 2 : 0) + (np.note ? 1 : 0));
+      const proseRows = typeof np.prose === "string" && np.prose ? wrapInlineMathLine(np.prose, innerCols).length : 0;
+      const eqRows = measureEquationRows(String(np.latex ?? ""), innerCols);
+      const noteRows = typeof np.note === "string" && np.note ? 1 : 0;
+      return 2 + proseRows + eqRows + vars + noteRows;
     }
     case "Figure":
     case "Plot":
     case "FlowGraph": {
-      const asp = typeof np.aspect === "number" && np.aspect > 0 ? np.aspect : 2.3;
-      return Math.max(14, Math.min(24, Math.round(cols / (asp * 2.0)) + 4));
+      // Content aspect ratio sizes the container vertically given horizontal innerCols!
+      const fallbackAsp = node.type === "FlowGraph" ? 920 / 310 : node.type === "Plot"
+        ? (typeof np.width === "number" && typeof np.height === "number" ? np.width / (np.height + 28) : 920 / 368)
+        : undefined;
+      const asp = svgAspect(np.svg, np.aspect ?? fallbackAsp);
+      const imgRows = Math.max(3, Math.min(26, Math.round(innerCols / (asp * 2.0))));
+      const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, innerCols).length : 0;
+      const capRows = typeof np.caption === "string" && np.caption ? wrapInlineMathLine(np.caption, innerCols).length : 0;
+      return 2 + subRows + imgRows + capRows;
     }
     case "Tabs": {
       const ch = node.children[0];
@@ -1228,11 +1262,13 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
       }
       scrollLabel = ` · [${scrollIdx + 1}/${items.length} j/k scroll]`;
       const avail = bodyRect.y + bodyRect.rows;
+      const nonSplittable = new Set(["Figure", "Plot", "FlowGraph", "Equation", "Tabs", "Grid"]);
       for (let i = scrollIdx; i < items.length && yCur < avail; i++) {
         const ch = items[i];
         const rem = avail - yCur;
         const est = estimateRows(ch, bodyRect.columns);
-        if (i > scrollIdx && est > rem && rem < 6) break;
+        // Never squash graphical blocks to a partial bottom-edge height (keeps Kitty placement sizes constant on scroll up/down).
+        if (i > scrollIdx && est > rem && (nonSplittable.has(ch.type) || rem < 6)) break;
         const h = Math.min(rem, est);
         trackingRender(ch, { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: h });
         yCur += h + 1;

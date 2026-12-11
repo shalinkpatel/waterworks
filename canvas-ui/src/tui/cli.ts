@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { JsonPatch, Spec } from "@json-render/core";
 import { runTui } from "@json-render/tui";
 import { applyPatches, panelsToSpec, type LegacyPanel } from "../catalog";
+import { buildHyperedgeGadget, renderFlowGraphSvg, type FlowGraphProps } from "../flow";
+import { renderPlotSvg, type PlotProps } from "../plot";
+import { renderSvgImage } from "./math";
 import {
   attachBridge,
   wrapWithChrome,
@@ -311,6 +314,35 @@ async function main() {
     app.tui.frame.graphics = true;
   }
 
+  const prewarmSpec = (s: Spec | null) => {
+    if (!s?.elements) return;
+    const queue: Array<() => void> = [];
+    for (const el of Object.values(s.elements)) {
+      const p = (el.props || {}) as Record<string, unknown>;
+      if (el.type === "Figure" && typeof p.svg === "string") {
+        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 1800 }); });
+      } else if (el.type === "Plot") {
+        const px = typeof p.width === "number" && p.width < 700 ? 1200 : 1800;
+        queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps), { maxWidthPx: px }); });
+      } else if (el.type === "FlowGraph") {
+        const he = p.hyperedge as { w_e?: number; l1?: number; l2?: number } | undefined;
+        queue.push(() => {
+          const built = he
+            ? buildHyperedgeGadget(Number(he.w_e ?? 120), Number(he.l1 ?? 70), Number(he.l2 ?? -15))
+            : { nodes: (p.nodes as FlowGraphProps["nodes"]) || [], edges: (p.edges as FlowGraphProps["edges"]) || [] };
+          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 1800 });
+        });
+      }
+    }
+    const step = () => {
+      const job = queue.shift();
+      if (!job) return;
+      try { job(); } catch {}
+      if (queue.length > 0) setTimeout(step, 15);
+    };
+    if (queue.length > 0) setTimeout(step, 60);
+  };
+
   const applyMessage = (msg: WireMessage) => {
     if (msg.sequence <= sequence) return;
     sequence = msg.sequence;
@@ -324,6 +356,7 @@ async function main() {
           version += 1;
           legacyPanels = [];
           currentSpec = payload.spec as Spec;
+          prewarmSpec(currentSpec);
         } else if (Array.isArray(payload.panels)) {
           legacyPanels = payload.panels as LegacyPanel[];
           currentSpec = panelsToSpec(legacyPanels, title);

@@ -49,7 +49,7 @@ export interface MathRaster {
 }
 
 const imageCache = new Map<string, MathRaster | null>();
-const MAX_CACHE = 512;
+const MAX_CACHE = 2048;
 
 function cacheSet(key: string, value: MathRaster | null): void {
   if (imageCache.size >= MAX_CACHE && !imageCache.has(key)) {
@@ -167,7 +167,7 @@ export interface SvgRaster {
 }
 
 const svgCache = new Map<string, SvgRaster | null>();
-const MAX_SVG_CACHE = 128;
+const MAX_SVG_CACHE = 256;
 
 const TUI_SVG_VARS: Record<string, string> = {
   "--bg": "none",
