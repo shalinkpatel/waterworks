@@ -867,20 +867,18 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         const ty = mapY(hov.py);
         const leftX = mapX(lay.L);
         const botY = mapY(lay.B);
-        const guideStyle: StyleInput = { fg: "#fbbf24", bg: "#0f172a" };
+        const guideStyle: StyleInput = { fg: "#fbbf24" };
 
-        // Horizontal dashed line out to the Y-axis (alternating cells so chart peeks between dashes)
+        // Continuous dashed line (`┄` already carries built-in dash gaps) using default terminal bg (no navy checkerboard)
         for (let cx = leftX; cx < tx; cx++) {
-          if ((cx - leftX) % 2 === 0) {
-            text(frame, cx, ty, "┄", guideStyle, iRect);
-          }
+          text(frame, cx, ty, "┄", guideStyle, iRect);
         }
         // Vertical dashed line down to the X-axis
         for (let cy = ty + 1; cy <= botY; cy++) {
           text(frame, tx, cy, "┆", guideStyle, iRect);
         }
         // Target reticle right on the hovered point
-        text(frame, tx, ty, "◎", { fg: "#fbbf24", bg: "#0f172a", bold: true }, iRect);
+        text(frame, tx, ty, "◎", { fg: "#fbbf24", bold: true }, iRect);
 
         // Compact Y-axis & X-axis readout ticks at the axis intersections
         const yBadge = ` ${hov.yLabel} `;
