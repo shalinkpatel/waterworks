@@ -1,9 +1,44 @@
+import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
 import { extractSvgMathSymbols, type SvgMathSymbol } from "../glossary";
 import { getTuiPalette } from "./theme";
 
 const requireEngine = createRequire(import.meta.url);
+
+// When true (Kitty PNG mode), skip retaining 20-30MB uncompressed RGBA buffers in JS caches.
+let preferKittyPng = false;
+export function setPreferKittyPng(enabled: boolean): void {
+  preferKittyPng = enabled;
+}
+
+const FONT_SEARCH_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts"];
+let cachedFontFiles: string[] | null = null;
+function getDejaVuFontFiles(): string[] {
+  if (cachedFontFiles !== null) return cachedFontFiles;
+  for (const dir of FONT_SEARCH_DIRS) {
+    try {
+      const files = readdirSync(dir)
+        .filter((f) => /dejavu.*sans.*\.ttf$/i.test(f))
+        .map((f) => `${dir}/${f}`);
+      if (files.length > 0) {
+        cachedFontFiles = files;
+        return files;
+      }
+    } catch {}
+  }
+  cachedFontFiles = [];
+  return cachedFontFiles;
+}
+
+function makeTuiImage(rendered: { pixels: Buffer; width: number; height: number }): { image: Image; pixelBytes: number } {
+  if (preferKittyPng) {
+    // Kitty f=100 transmits `png` and sets `img.sent = true`, never reading `image.pixels`.
+    return { image: createImage(new Uint8Array(4), rendered.width, rendered.height), pixelBytes: 0 };
+  }
+  const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+  return { image: createImage(pixels, rendered.width, rendered.height), pixelBytes: pixels.byteLength };
+}
 
 interface MathConverter {
   adaptor: { outerHTML: (node: unknown) => string };
@@ -19,15 +54,33 @@ function getConverter(): MathConverter {
   const { liteAdaptor } = requireEngine("mathjax-full/js/adaptors/liteAdaptor.js");
   const { RegisterHTMLHandler } = requireEngine("mathjax-full/js/handlers/html.js");
   const { TeX } = requireEngine("mathjax-full/js/input/tex.js");
-  const { AllPackages } = requireEngine("mathjax-full/js/input/tex/AllPackages.js");
+  const packages = [
+    "base", "ams", "newcommand", "boldsymbol", "mathtools", "textmacros",
+    "color", "braket", "cancel", "cases", "empheq", "extpfeil",
+    "unicode", "upgreek", "bbox", "enclose",
+  ];
+  requireEngine("mathjax-full/js/input/tex/base/BaseConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/ams/AmsConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/mathtools/MathtoolsConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/color/ColorConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/braket/BraketConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/cancel/CancelConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/cases/CasesConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/empheq/EmpheqConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/extpfeil/ExtpfeilConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/unicode/UnicodeConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/upgreek/UpgreekConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/bbox/BboxConfiguration.js");
+  requireEngine("mathjax-full/js/input/tex/enclose/EncloseConfiguration.js");
   const { mathjax } = requireEngine("mathjax-full/js/mathjax.js");
   const { SVG } = requireEngine("mathjax-full/js/output/svg.js");
   const { SafeHandler } = requireEngine("mathjax-full/js/ui/safe/SafeHandler.js");
 
   const adaptor = liteAdaptor({ cjkCharWidth: 1, unknownCharWidth: 0.6, unknownCharHeight: 0.8 });
   SafeHandler(RegisterHTMLHandler(adaptor));
-  const disabled = new Set(["html", "noerrors", "noundefined"]);
-  const packages = (AllPackages as string[]).filter((name) => !disabled.has(name));
   const input = new TeX({ packages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
   const output = new SVG({ fontCache: "none", mtextInheritFont: false, unknownFamily: "serif" });
   const document = mathjax.document("", {
@@ -170,10 +223,10 @@ export function renderMathImage(
       font: { loadSystemFonts: false },
     });
     const rendered = resvg.render();
-    const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+    const { image } = makeTuiImage(rendered);
     const png = new Uint8Array(rendered.asPng());
     const raster: MathRaster = {
-      image: createImage(pixels, rendered.width, rendered.height),
+      image,
       png,
       widthEx,
       heightEx,
@@ -208,10 +261,19 @@ export function renderSvgImage(
   rawSvg: string,
   opts: { maxWidthPx?: number } = {},
 ): SvgRaster | null {
-  const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
-  if (!m) return null;
   const pal = getTuiPalette();
   const maxWidthPx = Math.max(320, Math.min(5200, Math.round(opts.maxWidthPx ?? 3750)));
+  // Check cache BEFORE running regexes over large SVG strings.
+  const key = `${pal.mode}\0${maxWidthPx}\0${rawSvg}`;
+  const cached = svgCache.get(key);
+  if (cached !== undefined) {
+    svgCache.delete(key);
+    svgCache.set(key, cached);
+    return cached.raster;
+  }
+
+  const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
+  if (!m) return null;
   let svg = m[0]
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
@@ -219,13 +281,6 @@ export function renderSvgImage(
     .replace(/class="mono"/g, 'font-family="DejaVu Sans Mono, monospace"');
   if (!/xmlns=/.test(svg.slice(0, 200))) {
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
-  const key = `${maxWidthPx}\0${svg}`;
-  const cached = svgCache.get(key);
-  if (cached !== undefined) {
-    svgCache.delete(key);
-    svgCache.set(key, cached);
-    return cached.raster;
   }
 
   try {
@@ -239,21 +294,24 @@ export function renderSvgImage(
         fitTo = { mode: "height", value: MAX_SVG_HEIGHT_PX };
       }
     }
+    const fontFiles = getDejaVuFontFiles();
     const resvg = new Resvg(svg, {
       fitTo,
-      font: { loadSystemFonts: true, defaultFontFamily: "DejaVu Sans" },
+      font: fontFiles.length > 0
+        ? { loadSystemFonts: false, fontFiles, defaultFontFamily: "DejaVu Sans" }
+        : { loadSystemFonts: true, defaultFontFamily: "DejaVu Sans" },
     });
     const rendered = resvg.render();
-    const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+    const { image, pixelBytes } = makeTuiImage(rendered);
     const png = new Uint8Array(rendered.asPng());
     const raster: SvgRaster = {
-      image: createImage(pixels, rendered.width, rendered.height),
+      image,
       png,
       widthPx: rendered.width,
       heightPx: rendered.height,
       aspect: rendered.width / Math.max(1, rendered.height),
     };
-    const entryBytes = pixels.byteLength + png.byteLength;
+    const entryBytes = pixelBytes + png.byteLength;
     while (svgCache.size > 0 && (svgCache.size >= MAX_SVG_CACHE || svgCacheBytes + entryBytes > MAX_SVG_CACHE_BYTES)) {
       const oldestKey = svgCache.keys().next().value;
       if (oldestKey === undefined) break;
