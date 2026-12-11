@@ -1446,30 +1446,30 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
       const { frame, rect, props } = part;
       const b = props.bridge;
       // Draw active area drag box with thatched fill
-      if (b.mode === "area" && b.dragStart && b.dragCurrent) {
-        const x1 = Math.min(b.dragStart.x, b.dragCurrent.x);
-        const y1 = Math.min(b.dragStart.y, b.dragCurrent.y);
-        const x2 = Math.max(b.dragStart.x, b.dragCurrent.x);
-        const y2 = Math.max(b.dragStart.y, b.dragCurrent.y);
-        const dragRect: Rect = {
-          x: x1,
-          y: y1,
-          columns: Math.max(2, x2 - x1 + 1),
-          rows: Math.max(2, y2 - y1 + 1),
-        };
-        drawRegionBox(frame, dragRect, b.bodyRect, { border: "heavy", hatch: true, title: "area" });
+      if (b.mode === "area") {
+        if (b.dragStart && b.dragCurrent) {
+          const x1 = Math.min(b.dragStart.x, b.dragCurrent.x);
+          const y1 = Math.min(b.dragStart.y, b.dragCurrent.y);
+          const x2 = Math.max(b.dragStart.x, b.dragCurrent.x);
+          const y2 = Math.max(b.dragStart.y, b.dragCurrent.y);
+          const dragRect: Rect = {
+            x: x1,
+            y: y1,
+            columns: Math.max(2, x2 - x1 + 1),
+            rows: Math.max(2, y2 - y1 + 1),
+          };
+          drawRegionBox(frame, dragRect, b.bodyRect, { border: "heavy", hatch: true, title: "area" });
+        } else {
+          // Subtle whole-viewport outline preview so pressing Enter / a is obvious
+          drawRegionBox(frame, b.bodyRect, b.bodyRect, { border: "rounded", hatch: false });
+        }
+        const hint = " AREA · Drag box, or press Enter for whole viewport · Esc cancel ";
+        const hx = Math.max(rect.x, rect.x + rect.columns - hint.length - 1);
+        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: "#0f172a", bg: "#2dd4bf", bold: true }, rect);
       }
-      // Draw element hover outline in element pick mode
+      // Draw element hover outline in element pick mode (never overwrite keyboard selection with stationary pointer!)
       if (b.mode === "element") {
-        const ptr = frame.pointer;
-        let target: ElementHit | null = null;
-        if (ptr && ptr.x >= rect.x && ptr.y >= rect.y && ptr.x < rect.x + rect.columns && ptr.y < rect.y + rect.rows) {
-          target = hitTestPoint(b.hits, ptr.x, ptr.y);
-          if (target) b.hoveredKey = target.key;
-        }
-        if (!target && b.hoveredKey) {
-          target = b.hits.find((h) => h.key === b.hoveredKey) ?? null;
-        }
+        let target: ElementHit | null = b.hoveredKey ? (b.hits.find((h) => h.key === b.hoveredKey) ?? null) : null;
         if (!target && b.hits.length > 0) {
           target = b.hits[0];
           b.hoveredKey = target.key;
@@ -1481,6 +1481,10 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
             title: `▸ ${target.type}#${target.key}`,
           });
         }
+        const idx = target ? b.hits.findIndex((h) => h.key === target!.key) + 1 : 0;
+        const hint = ` ELEMENT (${idx}/${b.hits.length}) · ↑/↓/←/→ or hover · Enter/Click pick · Esc cancel `;
+        const hx = Math.max(rect.x, rect.x + rect.columns - hint.length - 1);
+        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: "#0f172a", bg: "#fbbf24", bold: true }, rect);
       }
     };
 
@@ -1508,12 +1512,10 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
           const y2 = Math.max(b.dragStart.y, end.y);
           b.dragStart = null;
           b.dragCurrent = null;
-          const box: Rect = {
-            x: x1,
-            y: y1,
-            columns: Math.max(1, x2 - x1 + 1),
-            rows: Math.max(1, y2 - y1 + 1),
-          };
+          const w = x2 - x1 + 1;
+          const h = y2 - y1 + 1;
+          // Tiny single-click without dragging selects the whole viewport rather than an empty 1x1 cell
+          const box: Rect = w <= 2 && h <= 2 ? b.bodyRect : { x: x1, y: y1, columns: w, rows: h };
           b.onPickComplete(areaToDraft(box, b.hits, b.bodyRect));
           return true;
         }
@@ -1549,14 +1551,26 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
         b.onSetMode(null);
         return true;
       }
-      if (b.mode === "area" && key.name === "enter") {
+      if (key.name === "char" && key.text === "c") {
+        b.dragStart = null;
+        b.dragCurrent = null;
+        b.onSetMode(b.mode === "area" ? null : "area");
+        return true;
+      }
+      if (key.name === "char" && key.text === "e") {
+        b.dragStart = null;
+        b.dragCurrent = null;
+        b.onSetMode(b.mode === "element" ? null : "element");
+        return true;
+      }
+      if (b.mode === "area" && (key.name === "enter" || (key.name === "char" && (key.text === "a" || key.text === " ")))) {
         b.dragStart = null;
         b.dragCurrent = null;
         b.onPickComplete(areaToDraft(b.bodyRect, b.hits, b.bodyRect));
         return true;
       }
       if (b.mode === "element") {
-        if (key.name === "down" || key.name === "right" || key.name === "tab") {
+        if (key.name === "down" || key.name === "right" || key.name === "tab" || (key.name === "char" && key.text === "j")) {
           if (b.hits.length > 0) {
             const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
             b.hoveredKey = b.hits[(idx + 1) % b.hits.length].key;
@@ -1564,7 +1578,7 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
           }
           return true;
         }
-        if (key.name === "up" || key.name === "left") {
+        if (key.name === "up" || key.name === "left" || (key.name === "char" && key.text === "k")) {
           if (b.hits.length > 0) {
             const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
             b.hoveredKey = b.hits[(idx - 1 + b.hits.length) % b.hits.length].key;
@@ -1581,7 +1595,7 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
       return false;
     };
 
-    const Surface = slot("surface", { focusable: true, keys, mouse, draw });
+    const Surface = slot("surface", { focusable: true, trap: true, keys, mouse, draw });
     return { Root, Surface };
   },
 });
@@ -2280,7 +2294,72 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
       return true;
     };
 
-    const Surface = slot("surface", { focusable: true, mouse, draw });
+    const keys = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) => {
+      const { comments, session } = part.props;
+      if (!key.alone) return false;
+      const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
+      if (key.name === "escape") {
+        if (detailOpen) {
+          session.setValue("/__wwCommentDetailOpen", false);
+        } else {
+          session.setValue("/__wwCommentsOpen", false);
+        }
+        part.frame.redraw();
+        return true;
+      }
+      if (key.name === "char" && (key.text === "m" || key.text === "q")) {
+        session.setValue("/__wwCommentDetailOpen", false);
+        session.setValue("/__wwCommentsOpen", false);
+        part.frame.redraw();
+        return true;
+      }
+      if (detailOpen) {
+        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+          session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 1);
+          part.frame.redraw();
+          return true;
+        }
+        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+          session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 1));
+          part.frame.redraw();
+          return true;
+        }
+        if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) {
+          session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 12);
+          part.frame.redraw();
+          return true;
+        }
+        if (key.name === "pageup") {
+          session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 12));
+          part.frame.redraw();
+          return true;
+        }
+        return true;
+      }
+      if (comments.length > 0) {
+        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+          const idx = getSelectedIdx(comments, session);
+          session.setValue("/__wwSelectedComment", comments[(idx + 1) % comments.length].id);
+          part.frame.redraw();
+          return true;
+        }
+        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+          const idx = getSelectedIdx(comments, session);
+          session.setValue("/__wwSelectedComment", comments[(idx - 1 + comments.length) % comments.length].id);
+          part.frame.redraw();
+          return true;
+        }
+        if (key.name === "enter") {
+          session.setValue("/__wwCommentDetailScroll", 0);
+          session.setValue("/__wwCommentDetailOpen", true);
+          part.frame.redraw();
+          return true;
+        }
+      }
+      return true;
+    };
+
+    const Surface = slot("surface", { focusable: true, trap: true, keys, mouse, draw });
     return { Root, Surface };
   },
 });
