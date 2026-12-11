@@ -275,3 +275,121 @@ test("wrapWithChrome renders clickable 1-row footer, element pick overlay, Compo
   assert.ok(composerPopup.includes("Comment to agent"));
   assert.ok(composerPopup.includes("<Stat#s1> · Errors"));
 });
+
+test("Plot supports clickable legend toggling and dashed X/Y crosshair hover", () => {
+  const spec = {
+    root: "p1",
+    elements: {
+      p1: {
+        type: "Plot",
+        props: {
+          title: "Latency Frontier",
+          xSuffix: "%",
+          ySuffix: "pp",
+          series: [
+            { id: "a", name: "Baseline", points: [{ x: 20, y: 1.0, tooltip: "Base 20%" }, { x: 60, y: 2.0, tooltip: "Base 60%" }] },
+            { id: "b", name: "Lookahead", points: [{ x: 30, y: 1.5, tooltip: "Look 30%" }, { x: 70, y: 2.5, tooltip: "Look 70%" }] },
+          ],
+        },
+        children: [],
+      },
+    },
+  };
+  const tui = createTestTui({ spec, components: wwTuiComponents, columns: 100, rows: 22, mouse: true });
+  const init = tui.screen();
+  const legRow = init.findIndex((l) => l.includes("● Baseline"));
+  assert.ok(legRow >= 0, "interactive legend pills rendered");
+  const legCol = init[legRow].indexOf("● Baseline");
+  tui.click(legCol + 1, legRow);
+  tui.settle();
+  assert.ok(tui.screen()[legRow].includes("○ Baseline"), "clicking legend pill hides series");
+  assert.ok(tui.screen()[legRow].includes("[Reset]"), "Reset pill appears when a series is hidden");
+
+  // Hover across plot area triggers dashed crosshair reticle
+  let hit = false;
+  for (let x = 25; x <= 80 && !hit; x += 6) {
+    for (let y = 5; y <= 17 && !hit; y += 2) {
+      tui.tui.input(`\x1b[<35;${x};${y}M`);
+      tui.settle();
+      const s = tui.screen().join("\n");
+      if (s.includes("◎") && s.includes("┄") && s.includes("┆")) hit = true;
+    }
+  }
+  assert.ok(hit, "mouse move renders crosshair reticle ◎ with ┄ and ┆ guide lines");
+});
+
+test("single-child bordered Stack cards and narrow Headers wrap without clipping, and overlays avoid focus recursion", () => {
+  const spec = {
+    root: "root",
+    elements: {
+      root: { type: "Stack", props: { direction: "vertical", gap: 0 }, children: ["hdr", "grid", "p1"] },
+      hdr: {
+        type: "Header",
+        props: {
+          kicker: "STUDY",
+          title: "Long Title That Wraps Cleanly On Narrow Panes",
+          subtitle: "Detailed subtitle explaining multi-line wrapping behavior.",
+          pills: [{ label: "A", value: "first-pill" }, { label: "B", value: "second-pill" }, { label: "C", value: "last-pill" }],
+          size: 5,
+        },
+        children: [],
+      },
+      grid: { type: "Grid", props: { columns: 2, gap: 1 }, children: ["c1", "c2"] },
+      c1: { type: "Stack", props: { direction: "vertical", border: "rounded", padding: 1, title: "X-Axis" }, children: ["m1"] },
+      c2: { type: "Stack", props: { direction: "vertical", border: "rounded", padding: 1, title: "Y-Axis" }, children: ["m2"] },
+      m1: { type: "Markdown", props: { content: "Imbalance cut percentage." }, children: [] },
+      m2: { type: "Markdown", props: { content: "Hit rate saved in points." }, children: [] },
+      p1: { type: "Details", props: { summary: "More info" }, children: [] },
+    },
+  };
+  const comments = [{ id: "c1", target: "m1", text: "Check card", region: { x: 0, y: 0.75, width: 0.5, height: 0.15 }, replies: ["Verified"] }];
+  const wrapped = wrapWithChrome(spec, { title: "Narrow", status: "live", comments });
+  const tui = createTestTui({ spec: wrapped, components: wwTuiComponents, columns: 72, rows: 24, mouse: true });
+  let picked: DraftSelection | null = null;
+  const bridge: TuiInteractionBridge = {
+    mode: null, hoveredKey: null, dragStart: null, dragCurrent: null,
+    bodyRect: { x: 0, y: 0, columns: 72, rows: 23 }, hits: [], comments, draft: null,
+    onSetMode: (m) => { bridge.mode = m; if (m) tui.tui.frame.focused = "__ww_overlay/surface"; tui.tui.frame.redraw(); },
+    onToggleComments: () => {
+      const next = !tui.session.getValue("/__wwCommentsOpen");
+      tui.session.setValue("/__wwCommentsOpen", next);
+      if (next) tui.tui.frame.focused = "__ww_comments_modal/surface";
+      tui.tui.frame.redraw();
+    },
+    onPickComplete: (d) => { picked = d; bridge.mode = null; tui.tui.frame.redraw(); },
+    onQuit: () => {},
+  };
+  attachBridge(tui.session, bridge);
+  tui.tui.frame.redraw();
+  tui.settle();
+
+  const screen = tui.screen().join("\n");
+  assert.ok(screen.includes("last-pill"), "narrow Header wraps pills instead of clipping");
+  assert.ok(screen.includes("Imbalance cut"), "single-child bordered Stack card renders Markdown content");
+  assert.ok(screen.includes("Hit rate saved"), "second bordered Stack card renders Markdown content");
+
+  // Focus Details widget first, then enter Area (`c`) -> Enter selects whole viewport without hanging
+  const detHit = bridge.hits.find((h) => h.key === "p1");
+  if (detHit) tui.click(detHit.rect.x + 1, detHit.rect.y);
+  tui.settle();
+
+  bridge.onSetMode("area");
+  tui.settle();
+  tui.press("enter");
+  tui.settle();
+  assert.ok(picked !== null && (picked as DraftSelection).region.width === 1 && (picked as DraftSelection).region.height === 1);
+
+  // Comments modal Enter -> Full View -> Esc -> Preview -> Esc -> Closed
+  bridge.onToggleComments();
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("PREVIEW"));
+  tui.press("enter");
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("FULL THREAD"));
+  tui.press("escape");
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("PREVIEW"));
+  tui.press("escape");
+  tui.settle();
+  assert.equal(tui.session.getValue("/__wwCommentsOpen"), false);
+});

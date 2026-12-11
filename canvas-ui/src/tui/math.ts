@@ -294,7 +294,19 @@ const KITTY_CHUNK = 4096;
 const MAX_TERMINAL_IMG_BYTES = 48 * 1024 * 1024;
 const MAX_TERMINAL_IMG_COUNT = 180;
 const terminalResident = new Map<number, { img: Image & { id: number; sent: boolean; columns: number; rows: number }; bytes: number }>();
+const kittyWireCache = new WeakMap<Image, string>();
 let terminalResidentBytes = 0;
+
+function encodeKittyPng(id: number, png: Uint8Array): string {
+  const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
+  const chunks: string[] = [];
+  for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
+    const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
+    const keys = at === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`;
+    chunks.push(`\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`);
+  }
+  return chunks.join("");
+}
 
 /**
  * Transmits an image via Kitty Graphics PNG (`f=100`, ~300x smaller than raw `f=32` RGBA),
@@ -306,12 +318,10 @@ export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Ui
   if (f.graphics && f.graphicsOut && png && png.length > 0) {
     const imgBytes = Math.max(4096, img.width * img.height * 4);
     if (img.sent && terminalResident.has(img.id)) {
-      // Touch MRU
       const entry = terminalResident.get(img.id)!;
       terminalResident.delete(img.id);
       terminalResident.set(img.id, entry);
     } else {
-      // Evict oldest resident images explicitly (`a=d,d=i`) before terminal quota silently drops them
       while (
         terminalResident.size > 0 &&
         (terminalResidentBytes + imgBytes > MAX_TERMINAL_IMG_BYTES || terminalResident.size >= MAX_TERMINAL_IMG_COUNT)
@@ -326,14 +336,12 @@ export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Ui
         old.img.rows = 0;
         f.graphicsOut.push(`\x1b_Ga=d,d=i,i=${old.img.id},q=2\x1b\\`);
       }
-      const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
-      let out = "";
-      for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
-        const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
-        const keys = at === 0 ? `a=t,f=100,i=${img.id},q=2,m=${more}` : `m=${more}`;
-        out += `\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`;
+      let wire = kittyWireCache.get(image);
+      if (!wire) {
+        wire = encodeKittyPng(img.id, png);
+        kittyWireCache.set(image, wire);
       }
-      f.graphicsOut.push(out);
+      f.graphicsOut.push(wire);
       img.sent = true;
       terminalResident.set(img.id, { img, bytes: imgBytes });
       terminalResidentBytes += imgBytes;

@@ -436,7 +436,9 @@ async function main() {
     app.tui.frame.graphics = true;
   }
 
+  let prewarmGen = 0;
   const prewarmSpec = (s: Spec | null) => {
+    const gen = ++prewarmGen;
     if (!s?.elements) return;
     const queue: Array<() => void> = [];
     for (const el of Object.values(s.elements)) {
@@ -458,10 +460,11 @@ async function main() {
       }
     }
     const step = () => {
+      if (stopped || gen !== prewarmGen) return;
       const job = queue.shift();
       if (!job) return;
       try { job(); } catch {}
-      if (queue.length > 0) setTimeout(step, 15);
+      if (queue.length > 0 && !stopped && gen === prewarmGen) setTimeout(step, 15);
     };
     if (queue.length > 0) setTimeout(step, 60);
   };

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { mathjax } from "mathjax-full/js/mathjax.js";
 import { TeX } from "mathjax-full/js/input/tex.js";
 import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
@@ -36,7 +36,11 @@ export function mathJaxCss(): string {
 function renderMathJaxSvg(latex: string, display: boolean): string {
   const key = `${display ? 1 : 0}\0${latex}`;
   const cached = mathSvgCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    mathSvgCache.delete(key);
+    mathSvgCache.set(key, cached);
+    return cached;
+  }
   let out = "";
   try {
     mjInput.reset();
@@ -46,7 +50,10 @@ function renderMathJaxSvg(latex: string, display: boolean): string {
   } catch {
     out = latex;
   }
-  if (mathSvgCache.size > 512) mathSvgCache.clear();
+  if (mathSvgCache.size >= 1024) {
+    const oldest = mathSvgCache.keys().next().value;
+    if (oldest !== undefined) mathSvgCache.delete(oldest);
+  }
   mathSvgCache.set(key, out);
   return out;
 }
@@ -896,27 +903,28 @@ export const webRegistry: ComponentRegistry = {
       setTip(null);
     };
 
-    const lay = computePlotLayout(props, hidden);
+    const { lay, placedLabels } = useMemo(() => {
+      const computed = computePlotLayout(props, hidden);
+      const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
+      for (const s of allSeries) {
+        if (hidden.has(s.id)) continue;
+        const kind = s.kind ?? "line+points";
+        if (kind === "bar" || kind === "line") continue;
+        const ax = s.axis ?? "left";
+        s.points.forEach((p, pi) => {
+          if (p.label) labelItems.push({ key: `${s.id}:${pi}`, cx: computed.sx(p.x), cy: computed.sy(p.y, ax), text: p.label });
+        });
+      }
+      const placedIdx = placePlotLabels(labelItems, { L: computed.L, R: computed.R, T: computed.T, B: computed.B });
+      const labels = new Map<string, { x: number; y: number; anchor: "start" | "end"; text: string }>();
+      placedIdx.forEach((pl, i) => labels.set(labelItems[i].key, pl));
+      return { lay: computed, placedLabels: labels };
+    }, [props, hidden, allSeries]);
     const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
     const nBars = Math.max(1, barSeriesIds.length);
     const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
     const barW = Math.min(44, (catStep * 0.68) / nBars);
     const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
-
-    // Precompute collision-free positions for all visible inline point labels
-    const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
-    for (const s of allSeries) {
-      if (hidden.has(s.id)) continue;
-      const kind = s.kind ?? "line+points";
-      if (kind === "bar" || kind === "line") continue;
-      const ax = s.axis ?? "left";
-      s.points.forEach((p, pi) => {
-        if (p.label) labelItems.push({ key: `${s.id}:${pi}`, cx: sx(p.x), cy: sy(p.y, ax), text: p.label });
-      });
-    }
-    const placedIdx = placePlotLabels(labelItems, { L, R, T, B });
-    const placedLabels = new Map<string, { x: number; y: number; anchor: "start" | "end"; text: string }>();
-    placedIdx.forEach((pl, i) => placedLabels.set(labelItems[i].key, pl));
 
     return (
       <section className="ww-card ww-plot" data-spec-type="Plot">
@@ -1145,7 +1153,7 @@ export const webRegistry: ComponentRegistry = {
       setManualVarInT(null);
     }
 
-    const opt = solveExactMinCut(nodes, edges);
+    const opt = useMemo(() => solveExactMinCut(nodes, edges), [capSig, nodes, edges]);
     const activeVarsInT = manualVarInT ?? new Set(nodes.filter((n) => n.movable && opt.optInT.has(n.id)).map((n) => n.id));
     const res = evaluatePartition(nodes, edges, activeVarsInT);
     const byId = new Map(nodes.map((n) => [n.id, n]));
