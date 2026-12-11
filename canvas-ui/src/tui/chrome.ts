@@ -1043,9 +1043,9 @@ export function wrapWithChrome(
   elements[`${prefix}composer_input`] = {
     type: "Textarea",
     props: {
-      placeholder: "Write a comment for the agent… (Ctrl+Enter or click Send)",
+      placeholder: "Write a comment for the agent… (Enter to send, Esc to cancel)",
       value: { $bindState: "/__wwCommentText" },
-      submitShortcut: "mod+enter",
+      submitShortcut: "enter",
       size: 5,
     },
     on: { submit: { action: "wwSendComment" } },
