@@ -73,6 +73,7 @@ function setStatus(text) {
 
 // Set once this canvas's endpoint is gone (Disconnect, or core.shutdown.v1): stop reconnecting.
 let closed = null;
+let everOpened = false;
 function closeCanvas(reason) {
   closed = reason;
   socket = undefined;
@@ -113,6 +114,12 @@ async function connect() {
   socket = current;
 
   current.onopen = () => {
+    // If the server restarted while this tab was open, reload once so updated app.js/spec.js take effect.
+    if (everOpened) {
+      location.reload();
+      return;
+    }
+    everOpened = true;
     setStatus("live");
     render();
     reportErrors();
