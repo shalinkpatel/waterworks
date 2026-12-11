@@ -33,6 +33,10 @@ export function mathJaxCss(): string {
   return mjAdaptor.textContent(mjOutput.styleSheet(mjDoc) as never);
 }
 
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 function renderMathJaxSvg(latex: string, display: boolean): string {
   const key = `${display ? 1 : 0}\0${latex}`;
   const cached = mathSvgCache.get(key);
@@ -48,7 +52,7 @@ function renderMathJaxSvg(latex: string, display: boolean): string {
     // Emit official MathJax <mjx-container jax="SVG"> verbatim (zero regex slicing, zero attribute stripping).
     out = mjAdaptor.outerHTML(node);
   } catch {
-    out = latex;
+    out = escapeHtml(latex);
   }
   if (mathSvgCache.size >= 1024) {
     const oldest = mathSvgCache.keys().next().value;
@@ -191,14 +195,59 @@ function renderMarkdownBlocks(content: string): React.ReactNode {
   return blocks;
 }
 
+const SAFE_SVG_TAGS = new Set([
+  "svg", "g", "defs", "marker", "clippath", "lineargradient", "radialgradient", "stop", "title", "desc",
+  "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan",
+]);
+const SAFE_SVG_ATTRS = new Set([
+  "xmlns", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+  "d", "points", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+  "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "transform", "style",
+  "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline",
+  "letter-spacing", "dx", "dy", "id", "class", "marker-end", "marker-start", "marker-mid",
+  "markerwidth", "markerheight", "refx", "refy", "orient", "markerunits", "offset", "stop-color", "stop-opacity",
+  "clip-path", "preserveaspectratio", "role", "aria-label",
+]);
+
 function sanitizeSvg(raw: string): string {
   const m = /<svg\b[\s\S]*<\/svg>/i.exec(raw);
   if (!m) return "";
+  if (typeof DOMParser !== "undefined" && typeof XMLSerializer !== "undefined") {
+    try {
+      const doc = new DOMParser().parseFromString(m[0], "image/svg+xml");
+      const root = doc.documentElement;
+      if (!root || root.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return "";
+      const walk = (el: Element) => {
+        for (const child of Array.from(el.children)) {
+          if (!SAFE_SVG_TAGS.has(child.tagName.toLowerCase())) {
+            child.remove();
+            continue;
+          }
+          walk(child);
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || !SAFE_SVG_ATTRS.has(name)) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if (name === "style" && /url\s*\(|expression\s*\(|@import/i.test(attr.value)) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      };
+      walk(root);
+      return new XMLSerializer().serializeToString(root);
+    } catch {
+      return "";
+    }
+  }
+  // SSR fallback (no DOMParser in Node)
   return m[0]
-    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(?:xlink:)?href\s*=\s*["']\s*(?:javascript:|data:text\/html)[^"']*["']/gi, "");
+    .replace(/<(script|style|foreignObject|iframe|object|embed|a|use|animate|set)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|foreignObject|iframe|object|embed|a|use|animate|set)\b[^>]*\/?>/gi, "")
+    .replace(/[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
 }
 
 function TagBadge({ tag, tone }: { tag?: string; tone?: string }) {
@@ -924,7 +973,6 @@ export const webRegistry: ComponentRegistry = {
     const nBars = Math.max(1, barSeriesIds.length);
     const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
     const barW = Math.min(44, (catStep * 0.68) / nBars);
-    const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
 
     return (
       <section className="ww-card ww-plot" data-spec-type="Plot">
@@ -1020,13 +1068,14 @@ export const webRegistry: ComponentRegistry = {
               if (kind === "bar") {
                 const bi = barSeriesIds.indexOf(s.id);
                 const off = (bi - (nBars - 1) / 2) * (barW + 3);
+                const seriesZeroY = Math.min(B, Math.max(T, sy(0, ax)));
                 return (
                   <g key={s.id}>
                     {s.points.map((p, pi) => {
                       const cx = sx(p.x) + off;
                       const py = sy(p.y, ax);
-                      const top = Math.min(py, zeroY);
-                      const bh = Math.max(2, Math.abs(zeroY - py));
+                      const top = Math.min(py, seriesZeroY);
+                      const bh = Math.max(2, Math.abs(seriesZeroY - py));
                       const body = p.tooltip || `${p.x}: ${formatNumber(p.y)}${ax === "right" ? props.yRightSuffix ?? "" : props.ySuffix ?? ""}`;
                       const bcol = p.color || col;
                       return (
@@ -1153,9 +1202,9 @@ export const webRegistry: ComponentRegistry = {
       setManualVarInT(null);
     }
 
-    const opt = useMemo(() => solveExactMinCut(nodes, edges), [capSig, nodes, edges]);
+    const opt = solveExactMinCut(nodes, edges);
     const activeVarsInT = manualVarInT ?? new Set(nodes.filter((n) => n.movable && opt.optInT.has(n.id)).map((n) => n.id));
-    const res = evaluatePartition(nodes, edges, activeVarsInT);
+    const res = evaluatePartition(nodes, edges, activeVarsInT, opt);
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const vars = nodes.filter((n) => n.movable);
     const movedVars = vars.filter((v) => res.inT.has(v.id)).map((v) => v.label);

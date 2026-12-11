@@ -9,7 +9,7 @@ export { applyPatches };
 
 // Warm editorial report palette & typography matching deep-mesa-a3tm (light + dark).
 const SPEC_STYLES = `
-:root {
+#spec-root {
   --ww-bg: #faf9f6;
   --ww-surface: #ffffff;
   --ww-surface-alt: #f3f1ec;
@@ -98,7 +98,7 @@ const SPEC_STYLES = `
   --pill-node-T: #0f766e;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  #spec-root {
     --ww-bg: #0f1115;
     --ww-surface: #171a21;
     --ww-surface-alt: #1f242e;

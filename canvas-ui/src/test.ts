@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Spec } from "@json-render/core";
 import { createTestTui } from "@json-render/tui";
+import { createImage } from "tui";
 import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./catalog";
-import { renderMathImage, renderSvgImage } from "./tui/math";
+import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
+import { computePlotLayout, renderPlotSvg } from "./plot";
+import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
+import { latexToUnicode } from "./tui/text";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
 test("catalog registers all 16 standard TUI components plus 12 custom exploration components", () => {
@@ -307,8 +311,8 @@ test("Plot supports clickable legend toggling and dashed X/Y crosshair hover", (
 
   // Hover across plot area triggers dashed crosshair reticle
   let hit = false;
-  for (let x = 25; x <= 80 && !hit; x += 6) {
-    for (let y = 5; y <= 17 && !hit; y += 2) {
+  for (let x = 15; x <= 90 && !hit; x += 5) {
+    for (let y = 4; y <= 18 && !hit; y += 2) {
       tui.tui.input(`\x1b[<35;${x};${y}M`);
       tui.settle();
       const s = tui.screen().join("\n");
@@ -392,4 +396,82 @@ test("single-child bordered Stack cards and narrow Headers wrap without clipping
   tui.press("escape");
   tui.settle();
   assert.equal(tui.session.getValue("/__wwCommentsOpen"), false);
+});
+
+test("flow.ts min-cut solver, plot.ts edge cases, Slider fractional step, and Kitty VRAM LRU eviction", () => {
+  // 1) Hyperedge gadget + generic non-movable intermediate node s -> x -> t
+  const gadget = buildHyperedgeGadget(120, 70, -15);
+  const gOpt = solveExactMinCut(gadget.nodes, gadget.edges);
+  assert.ok(Number.isFinite(gOpt.optCap) && gOpt.optCap > 0);
+
+  const sxtNodes = [
+    { id: "s", label: "s", role: "source" as const, x: 0, y: 0 },
+    { id: "x", label: "x", role: "var" as const, movable: false, x: 100, y: 0 },
+    { id: "t", label: "t", role: "sink" as const, x: 200, y: 0 },
+  ];
+  const sxtEdges = [
+    { from: "s", to: "x", cap: 1 },
+    { from: "x", to: "t", cap: 5 },
+  ];
+  const sxtOpt = solveExactMinCut(sxtNodes, sxtEdges);
+  assert.equal(sxtOpt.optCap, 1);
+  const sxtEval = evaluatePartition(sxtNodes, sxtEdges, new Set(), sxtOpt);
+  assert.equal(sxtEval.cutCap, 1, "evaluatePartition must optimize non-movable intermediate node x to match optCap=1");
+
+  // 2) Plot edge cases: empty series, single point, narrow sub-decade log10 range, and right-axis bar zeroY
+  const emptyLay = computePlotLayout({ series: [] });
+  assert.ok(emptyLay.xTicks.length >= 2 && emptyLay.yTicks.length >= 2);
+  const narrowLog = computePlotLayout({ xScale: "log10", series: [{ id: "s", name: "S", points: [{ x: 20, y: 1 }, { x: 80, y: 2 }] }] });
+  assert.ok(narrowLog.xTicks.length >= 2, "sub-decade log10 plot must produce fallback xTicks");
+  const dualSvg = renderPlotSvg({
+    series: [
+      { id: "l", name: "Left", kind: "line", points: [{ x: "A", y: -10 }, { x: "B", y: 10 }] },
+      { id: "r", name: "Right", kind: "bar", axis: "right", points: [{ x: "A", y: 50 }, { x: "B", y: 100 }] },
+    ],
+    xScale: "category",
+  });
+  assert.ok(dualSvg.includes("<rect"), "dual-axis bar chart renders SVG cleanly");
+
+  // 3) Malformed Plot without series does not crash
+  const badPlot = createTestTui({
+    spec: { root: "p", elements: { p: { type: "Plot", props: { title: "Empty" }, children: [] } } },
+    components: wwTuiComponents,
+    columns: 60,
+    rows: 10,
+  });
+  assert.ok(badPlot.screen().join("\n").includes("(no data)"));
+
+  // 4) Fractional Slider step works (< 1)
+  const slTui = createTestTui({
+    spec: {
+      root: "s",
+      state: { v: 0.2 },
+      elements: { s: { type: "Slider", props: { label: "Alpha", min: 0, max: 1, step: 0.05, value: { $bindState: "/v" } }, children: [] } },
+    },
+    components: wwTuiComponents,
+    columns: 60,
+    rows: 4,
+  });
+  slTui.press("right");
+  slTui.settle();
+  assert.equal(slTui.session.getValue("/v"), 0.25, "fractional Slider step 0.05 must advance 0.2 -> 0.25");
+
+  // 5) Word boundaries in latexToUnicode don't corrupt \left or \int
+  assert.equal(latexToUnicode("$\\left(x \\leq y\\right)$"), "\\left(x ≤ y\\right)");
+  assert.equal(latexToUnicode("$\\int f \\in S$"), "\\int f ∈ S");
+
+  // 6) Kitty VRAM LRU emits uppercase d=I to free stored terminal image data and re-transmits on scroll-back
+  const dummyPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const realFrame = slTui.tui.frame as typeof slTui.tui.frame & { graphics?: boolean; graphicsOut?: string[] };
+  realFrame.graphics = true;
+  realFrame.graphicsOut = [];
+  const rect = { x: 0, y: 0, columns: 4, rows: 2 };
+  // Each 2000x2000 image accounts for 16MB -> 4 images exceed 48MB VRAM cap, forcing eviction of img 0!
+  const imgs = Array.from({ length: 4 }, () => createImage(new Uint8Array(4), 2000, 2000));
+  for (const im of imgs) drawCachedImage(realFrame, rect, im, dummyPng);
+  const evicted = realFrame.graphicsOut.some((s) => s.includes("a=d,d=I,"));
+  assert.ok(evicted, "Kitty LRU must emit uppercase d=I eviction to free terminal VRAM");
+  const beforeResend = realFrame.graphicsOut.length;
+  drawCachedImage(realFrame, rect, imgs[0], dummyPng);
+  assert.ok(realFrame.graphicsOut.slice(beforeResend).some((s) => s.includes("a=t,f=100,")), "Evicted image must re-transmit on scroll-back");
 });

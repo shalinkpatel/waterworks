@@ -124,13 +124,16 @@ interface PlotHoverHit {
 }
 interface PlotTuiState {
   hover: PlotHoverHit | null;
-  layoutKey: string;
-  lay: ComputedPlot | null;
+  specRef: unknown;
   rasterKey: string;
   raster: SvgRaster | null;
+  layoutSpecRef: unknown;
+  layoutHiddenSig: string;
+  lay: ComputedPlot | null;
 }
 interface PlotTuiProps extends RootProps {
   plotProps: PlotProps;
+  specPropsRef: unknown;
   stateKey: string;
   session: ComponentRenderContext["session"];
 }
@@ -139,25 +142,34 @@ interface PlotTuiParts {
   readonly Body: PartFunction<PlotTuiState, Empty, PlotTuiProps>;
 }
 
-const plotLayoutCache = new WeakMap<PlotProps, ComputedPlot>();
-
-function getCachedPlotLayout(pp: PlotProps): ComputedPlot {
-  let lay = plotLayoutCache.get(pp);
-  if (!lay) {
-    lay = computePlotLayout(pp);
-    plotLayoutCache.set(pp, lay);
-  }
-  return lay;
-}
-
 const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTuiParts>({
   name: "ww-plot",
-  state: () => ({ hover: null, layoutKey: "", lay: null, rasterKey: "", raster: null }),
+  state: () => ({
+    hover: null,
+    specRef: null,
+    rasterKey: "",
+    raster: null,
+    layoutSpecRef: null,
+    layoutHiddenSig: "",
+    lay: null,
+  }),
   api: () => ({}),
   slots: (slot, Root) => {
     const getHidden = (props: PlotTuiProps): Set<string> => {
       const saved = props.session.getValue(props.stateKey);
       return Array.isArray(saved) ? new Set(saved.map(String)) : new Set();
+    };
+
+    const getLayout = (props: PlotTuiProps, state: PlotTuiState, hidden: Set<string>): ComputedPlot => {
+      const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
+      if (state.lay && state.layoutSpecRef === props.specPropsRef && state.layoutHiddenSig === hiddenSig) {
+        return state.lay;
+      }
+      const lay = computePlotLayout(props.plotProps, hidden);
+      state.lay = lay;
+      state.layoutSpecRef = props.specPropsRef;
+      state.layoutHiddenSig = hiddenSig;
+      return lay;
     };
 
     const computeLegendPills = (props: PlotProps, hidden: Set<string>, x0: number, y0: number, maxW: number) => {
@@ -188,25 +200,26 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       return { pills, rowsUsed };
     };
 
-    const computeGeometry = (rect: Rect, props: PlotProps, hidden: Set<string>) => {
+    const computeGeometry = (rect: Rect, props: PlotTuiProps, state: PlotTuiState, hidden: Set<string>) => {
+      const pp = props.plotProps;
       const inner = inset(rect, [1, 2]);
       let row = inner.y;
-      const subLines = typeof props.subtitle === "string" && props.subtitle
-        ? wrapInlineMathLine(stripMd(props.subtitle), inner.columns)
+      const subLines = typeof pp.subtitle === "string" && pp.subtitle
+        ? wrapInlineMathLine(stripMd(pp.subtitle), inner.columns)
         : [];
       row += subLines.length;
-      const hasLegend = props.series.length > 1;
+      const hasLegend = pp.series.length > 1;
       const legend = hasLegend
-        ? computeLegendPills(props, hidden, inner.x, row, inner.columns)
+        ? computeLegendPills(pp, hidden, inner.x, row, inner.columns)
         : { pills: [], rowsUsed: 0 };
       const legendY = row;
       row += legend.rowsUsed;
-      const capLines = typeof props.caption === "string" && props.caption
-        ? wrapInlineMathLine(stripMd(props.caption), inner.columns)
+      const capLines = typeof pp.caption === "string" && pp.caption
+        ? wrapInlineMathLine(stripMd(pp.caption), inner.columns)
         : [];
       const footerRows = Math.max(1, capLines.length);
       const availRows = Math.max(1, inner.y + inner.rows - row - footerRows);
-      const lay = getCachedPlotLayout(props);
+      const lay = getLayout(props, state, hidden);
       const svgH = hasLegend ? lay.H : lay.H + 28;
       const aspect = lay.W / Math.max(1, svgH);
       const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, aspect * 2.0)));
@@ -226,7 +239,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       const inner = drawCardBox(frame, rect, pp.title, pp.tag);
       if (inner.rows <= 0 || inner.columns <= 0) return;
 
-      const geo = computeGeometry(rect, pp, hidden);
+      const geo = computeGeometry(rect, props, state, hidden);
       let row = inner.y;
       for (const sl of geo.subLines) {
         if (row >= inner.y + inner.rows) break;
@@ -246,13 +259,14 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         }
       }
 
-      // Cache rendered Kitty PNG per (title, series count, hidden ids, targetPx) so 60fps hover skips SVG generation!
+      // Key raster cache by raw spec element props identity + hidden set + targetPx so live patches always redraw while 60fps hover skips SVG generation!
       const targetPx = inner.columns >= 80 ? 2000 : 1300;
       const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
-      const rKey = `${pp.title ?? ""}|${pp.series.length}|${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
-      if (state.rasterKey !== rKey || !state.raster) {
+      const rKey = `${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
+      if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
         const svg = renderPlotSvg(pp, { hidden, omitLegend: geo.hasLegend });
         state.raster = renderSvgImage(svg, { maxWidthPx: targetPx });
+        state.specRef = props.specPropsRef;
         state.rasterKey = rKey;
       }
       if (state.raster && geo.iRect.rows >= 1) {
@@ -342,7 +356,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       const { props, rect, state } = part;
       const pp = props.plotProps;
       const hidden = getHidden(props);
-      const geo = computeGeometry(rect, pp, hidden);
+      const geo = computeGeometry(rect, props, state, hidden);
 
       if (m.action === "press" && m.button === "left" && geo.hasLegend) {
         for (const pill of geo.legend.pills) {
@@ -442,15 +456,22 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
 });
 
 export const Plot = (ctx: ComponentRenderContext) => {
-  const props = ctx.node.props as unknown as PlotProps;
-  const raw = ctx.node.props as Record<string, unknown>;
+  const raw = (ctx.node.props || {}) as Record<string, unknown>;
   const pct = resolvePlotWidthPct(ctx.rect.columns, raw.maxWidthPct);
   const cardRect = centeredRect(ctx.rect, pct, 36);
+  if (!Array.isArray(raw.series) || raw.series.length === 0) {
+    const inner = drawCardBox(ctx.frame, cardRect, typeof raw.title === "string" ? raw.title : undefined, typeof raw.tag === "string" ? raw.tag : undefined);
+    if (inner.rows > 0 && inner.columns > 0) text(ctx.frame, inner.x, inner.y, "(no data)", ctx.frame.theme.muted, inner);
+    return;
+  }
+  const props = raw as unknown as PlotProps;
+  const specPropsRef = ctx.session.spec?.elements?.[ctx.node.key]?.props ?? raw;
   plotPrimitive.Root(
     ctx.frame,
     {
       id: `plot:${ctx.node.key}`,
       plotProps: props,
+      specPropsRef,
       stateKey: `/__wwPlotHid_${ctx.node.key}`,
       session: ctx.session,
     },
@@ -545,7 +566,8 @@ export const Slider = (ctx: ComponentRenderContext) => {
   const label = latexToUnicode(String(props.label ?? "Slider"));
   const min = Number(props.min ?? 0);
   const max = Number(props.max ?? 100);
-  const step = Math.max(1, Number(props.step ?? 1));
+  const parsedStep = Number(props.step);
+  const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
   const value =
     bindPath !== undefined && ctx.session.getValue(bindPath) !== undefined
       ? Number(ctx.session.getValue(bindPath))
@@ -571,6 +593,7 @@ export const Slider = (ctx: ComponentRenderContext) => {
 // ── FlowGraph (interactive min-cut node click toggles) ───────────────────────
 
 interface FlowTuiState {
+  specRef: unknown;
   rasterKey: string;
   raster: SvgRaster | null;
 }
@@ -579,6 +602,7 @@ interface FlowTuiProps extends RootProps {
   tag?: string;
   caption?: string;
   flowProps: FlowGraphProps;
+  specPropsRef: unknown;
   capSig: string;
   stateKey: string;
   session: ComponentRenderContext["session"];
@@ -590,7 +614,7 @@ interface FlowTuiParts {
 
 const flowGraphPrimitive = definePrimitive<FlowTuiState, Empty, FlowTuiProps, FlowTuiParts>({
   name: "ww-flowgraph",
-  state: () => ({ rasterKey: "", raster: null }),
+  state: () => ({ specRef: null, rasterKey: "", raster: null }),
   api: () => ({}),
   slots: (slot, Root) => {
     const getManual = (props: FlowTuiProps): Set<string> | null => {
@@ -624,9 +648,10 @@ const flowGraphPrimitive = definePrimitive<FlowTuiState, Empty, FlowTuiProps, Fl
       const targetPx = inner.columns >= 80 ? 2000 : 1300;
       const manSig = manual ? [...manual].sort().join(",") : "opt";
       const rKey = `${props.capSig}|${manSig}|${targetPx}`;
-      if (state.rasterKey !== rKey || !state.raster) {
+      if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
         const svg = renderFlowGraphSvg(props.flowProps, manual);
         state.raster = renderSvgImage(svg, { maxWidthPx: targetPx });
+        state.specRef = props.specPropsRef;
         state.rasterKey = rKey;
       }
       if (state.raster) {
@@ -643,7 +668,7 @@ const flowGraphPrimitive = definePrimitive<FlowTuiState, Empty, FlowTuiProps, Fl
       if (!m || m.action !== "press" || m.button !== "left") return false;
       const { props, rect } = part;
       const innerCols = Math.max(12, rect.columns - 4);
-      const capRows = props.caption ? wrapInlineMathLine(String(props.caption), innerCols).length : 0;
+      const capRows = props.caption ? wrapInlineMathLine(stripMd(String(props.caption)), innerCols).length : 0;
       const iRect = imgRectFor(rect, capRows);
       if (m.x < iRect.x || m.x >= iRect.x + iRect.columns || m.y < iRect.y || m.y >= iRect.y + iRect.rows) return false;
       const svgX = ((m.x - iRect.x + 0.5) / Math.max(1, iRect.columns)) * 920;
@@ -695,6 +720,7 @@ export const FlowGraph = (ctx: ComponentRenderContext) => {
   const capSig = he ? `${he.w_e}|${he.l1}|${he.l2}` : "static";
   const pct = typeof props.maxWidthPct === "number" ? Math.max(15, Math.min(100, props.maxWidthPct)) : 100;
   const cardRect = centeredRect(ctx.rect, pct, 36);
+  const specPropsRef = ctx.session.spec?.elements?.[ctx.node.key]?.props ?? props;
   flowGraphPrimitive.Root(
     ctx.frame,
     {
@@ -703,6 +729,7 @@ export const FlowGraph = (ctx: ComponentRenderContext) => {
       tag: typeof props.tag === "string" ? props.tag : undefined,
       caption: typeof props.caption === "string" ? props.caption : undefined,
       flowProps: { ...(props as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges },
+      specPropsRef,
       capSig,
       stateKey: `/__wwFlowT_${ctx.node.key}`,
       session: ctx.session,

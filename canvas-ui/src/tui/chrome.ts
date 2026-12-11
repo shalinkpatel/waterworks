@@ -208,6 +208,58 @@ interface OverlayParts {
   readonly Surface: PartFunction<Empty, Empty, OverlayProps>;
 }
 
+export function handleOverlayKey(key: Key, b: TuiInteractionBridge, redraw: () => void): boolean {
+  if (!key.alone || !b.mode) return false;
+  if (key.name === "escape") {
+    b.dragStart = null;
+    b.dragCurrent = null;
+    b.onSetMode(null);
+    return true;
+  }
+  if (key.name === "char" && key.text === "c") {
+    b.dragStart = null;
+    b.dragCurrent = null;
+    b.onSetMode(b.mode === "area" ? null : "area");
+    return true;
+  }
+  if (key.name === "char" && key.text === "e") {
+    b.dragStart = null;
+    b.dragCurrent = null;
+    b.onSetMode(b.mode === "element" ? null : "element");
+    return true;
+  }
+  if (b.mode === "area" && (key.name === "enter" || (key.name === "char" && (key.text === "a" || key.text === " ")))) {
+    b.dragStart = null;
+    b.dragCurrent = null;
+    b.onPickComplete(areaToDraft(b.bodyRect, b.hits, b.bodyRect));
+    return true;
+  }
+  if (b.mode === "element") {
+    if (key.name === "down" || key.name === "right" || (key.name === "char" && key.text === "j")) {
+      if (b.hits.length > 0) {
+        const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
+        b.hoveredKey = b.hits[(idx + 1) % b.hits.length].key;
+        redraw();
+      }
+      return true;
+    }
+    if (key.name === "up" || key.name === "left" || (key.name === "char" && key.text === "k")) {
+      if (b.hits.length > 0) {
+        const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
+        b.hoveredKey = b.hits[(idx - 1 + b.hits.length) % b.hits.length].key;
+        redraw();
+      }
+      return true;
+    }
+    if (key.name === "enter") {
+      const hit = b.hits.find((h) => h.key === b.hoveredKey) ?? b.hits[0];
+      if (hit) b.onPickComplete(hitToDraft(hit, b.bodyRect));
+      return true;
+    }
+  }
+  return false;
+}
+
 const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayParts>({
   name: "canvas-overlay",
   state: () => ({}),
@@ -311,58 +363,8 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
       return false;
     };
 
-    const keys = (key: Key, part: Part<Empty, Empty, OverlayProps>) => {
-      const b = part.props.bridge;
-      if (!key.alone) return false;
-      if (key.name === "escape") {
-        b.dragStart = null;
-        b.dragCurrent = null;
-        b.onSetMode(null);
-        return true;
-      }
-      if (key.name === "char" && key.text === "c") {
-        b.dragStart = null;
-        b.dragCurrent = null;
-        b.onSetMode(b.mode === "area" ? null : "area");
-        return true;
-      }
-      if (key.name === "char" && key.text === "e") {
-        b.dragStart = null;
-        b.dragCurrent = null;
-        b.onSetMode(b.mode === "element" ? null : "element");
-        return true;
-      }
-      if (b.mode === "area" && (key.name === "enter" || (key.name === "char" && (key.text === "a" || key.text === " ")))) {
-        b.dragStart = null;
-        b.dragCurrent = null;
-        b.onPickComplete(areaToDraft(b.bodyRect, b.hits, b.bodyRect));
-        return true;
-      }
-      if (b.mode === "element") {
-        if (key.name === "down" || key.name === "right" || key.name === "tab" || (key.name === "char" && key.text === "j")) {
-          if (b.hits.length > 0) {
-            const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
-            b.hoveredKey = b.hits[(idx + 1) % b.hits.length].key;
-            part.frame.redraw();
-          }
-          return true;
-        }
-        if (key.name === "up" || key.name === "left" || (key.name === "char" && key.text === "k")) {
-          if (b.hits.length > 0) {
-            const idx = b.hits.findIndex((h) => h.key === b.hoveredKey);
-            b.hoveredKey = b.hits[(idx - 1 + b.hits.length) % b.hits.length].key;
-            part.frame.redraw();
-          }
-          return true;
-        }
-        if (key.name === "enter") {
-          const hit = b.hits.find((h) => h.key === b.hoveredKey) ?? b.hits[0];
-          if (hit) b.onPickComplete(hitToDraft(hit, b.bodyRect));
-          return true;
-        }
-      }
-      return false;
-    };
+    const keys = (key: Key, part: Part<Empty, Empty, OverlayProps>) =>
+      handleOverlayKey(key, part.props.bridge, () => part.frame.redraw());
 
     const Surface = slot("surface", { focusable: true, keys, mouse, draw });
     return { Root, Surface };
@@ -504,25 +506,95 @@ interface CommentsModalParts {
   readonly Surface: PartFunction<Empty, Empty, CommentsModalProps>;
 }
 
+function getSelectedCommentIdx(comments: CommentEntry[], session: ComponentRenderContext["session"]): number {
+  if (comments.length === 0) return -1;
+  const selId = String(session.getValue("/__wwSelectedComment") ?? "");
+  const idx = comments.findIndex((c) => c.id === selId);
+  return idx >= 0 ? idx : comments.length - 1;
+}
+
+export function handleCommentsKey(
+  key: Key,
+  comments: CommentEntry[],
+  session: ComponentRenderContext["session"],
+  redraw: () => void,
+): boolean {
+  if (!key.alone) return false;
+  const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
+  if (key.name === "escape") {
+    if (detailOpen) session.setValue("/__wwCommentDetailOpen", false);
+    else session.setValue("/__wwCommentsOpen", false);
+    redraw();
+    return true;
+  }
+  if (key.name === "char" && (key.text === "m" || key.text === "q")) {
+    session.setValue("/__wwCommentDetailOpen", false);
+    session.setValue("/__wwCommentsOpen", false);
+    redraw();
+    return true;
+  }
+  if (detailOpen) {
+    if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+      session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 1);
+      redraw();
+      return true;
+    }
+    if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+      session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 1));
+      redraw();
+      return true;
+    }
+    if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) {
+      session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 12);
+      redraw();
+      return true;
+    }
+    if (key.name === "pageup") {
+      session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 12));
+      redraw();
+      return true;
+    }
+    return true;
+  }
+  if (comments.length > 0) {
+    if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+      const idx = getSelectedCommentIdx(comments, session);
+      session.setValue("/__wwSelectedComment", comments[(idx + 1) % comments.length].id);
+      redraw();
+      return true;
+    }
+    if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+      const idx = getSelectedCommentIdx(comments, session);
+      session.setValue("/__wwSelectedComment", comments[(idx - 1 + comments.length) % comments.length].id);
+      redraw();
+      return true;
+    }
+    if (key.name === "enter") {
+      session.setValue("/__wwCommentDetailScroll", 0);
+      session.setValue("/__wwCommentDetailOpen", true);
+      redraw();
+      return true;
+    }
+  }
+  return true;
+}
+
 const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps, CommentsModalParts>({
   name: "ww-comments-modal",
   state: () => ({}),
   api: () => ({}),
   slots: (slot, Root) => {
     const computeRect = (viewport: Rect): Rect => {
-      const w = Math.max(56, Math.min(viewport.columns - 2, Math.floor(viewport.columns * 0.80)));
-      const h = Math.max(14, Math.min(viewport.rows - 2, Math.floor(viewport.rows * 0.80)));
+      const maxW = Math.max(20, viewport.columns - 2);
+      const maxH = Math.max(8, viewport.rows - 2);
+      const w = Math.min(maxW, Math.max(Math.min(56, maxW), Math.floor(viewport.columns * 0.80)));
+      const h = Math.min(maxH, Math.max(Math.min(14, maxH), Math.floor(viewport.rows * 0.80)));
       const x = viewport.x + Math.max(0, Math.floor((viewport.columns - w) / 2));
       const y = viewport.y + Math.max(0, Math.floor((viewport.rows - h) / 2));
       return { x, y, columns: w, rows: h };
     };
 
-    const getSelectedIdx = (comments: CommentEntry[], session: ComponentRenderContext["session"]): number => {
-      if (comments.length === 0) return -1;
-      const selId = String(session.getValue("/__wwSelectedComment") ?? "");
-      const idx = comments.findIndex((c) => c.id === selId);
-      return idx >= 0 ? idx : comments.length - 1;
-    };
+    const getSelectedIdx = getSelectedCommentIdx;
 
     const draw = (part: Part<Empty, Empty, CommentsModalProps>) => {
       const { comments, commentBadge, session } = part.props;
@@ -709,67 +781,8 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
       return false;
     };
 
-    const keys = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) => {
-      const { comments, session } = part.props;
-      if (!key.alone) return false;
-      const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
-      if (key.name === "escape") {
-        if (detailOpen) session.setValue("/__wwCommentDetailOpen", false);
-        else session.setValue("/__wwCommentsOpen", false);
-        part.frame.redraw();
-        return true;
-      }
-      if (key.name === "char" && (key.text === "m" || key.text === "q")) {
-        session.setValue("/__wwCommentDetailOpen", false);
-        session.setValue("/__wwCommentsOpen", false);
-        part.frame.redraw();
-        return true;
-      }
-      if (detailOpen) {
-        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
-          session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 1);
-          part.frame.redraw();
-          return true;
-        }
-        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
-          session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 1));
-          part.frame.redraw();
-          return true;
-        }
-        if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) {
-          session.setValue("/__wwCommentDetailScroll", Number(session.getValue("/__wwCommentDetailScroll") ?? 0) + 12);
-          part.frame.redraw();
-          return true;
-        }
-        if (key.name === "pageup") {
-          session.setValue("/__wwCommentDetailScroll", Math.max(0, Number(session.getValue("/__wwCommentDetailScroll") ?? 0) - 12));
-          part.frame.redraw();
-          return true;
-        }
-        return true;
-      }
-      if (comments.length > 0) {
-        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
-          const idx = getSelectedIdx(comments, session);
-          session.setValue("/__wwSelectedComment", comments[(idx + 1) % comments.length].id);
-          part.frame.redraw();
-          return true;
-        }
-        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
-          const idx = getSelectedIdx(comments, session);
-          session.setValue("/__wwSelectedComment", comments[(idx - 1 + comments.length) % comments.length].id);
-          part.frame.redraw();
-          return true;
-        }
-        if (key.name === "enter") {
-          session.setValue("/__wwCommentDetailScroll", 0);
-          session.setValue("/__wwCommentDetailOpen", true);
-          part.frame.redraw();
-          return true;
-        }
-      }
-      return true;
-    };
+    const keys = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) =>
+      handleCommentsKey(key, part.props.comments, part.props.session, () => part.frame.redraw());
 
     const Surface = slot("surface", { focusable: true, keys, mouse, draw });
     return { Root, Surface };
@@ -1057,6 +1070,7 @@ export function wrapWithChrome(
       width: 68,
       height: 12,
     },
+    on: { close: { action: "wwCancelComposer" } },
     children: [`${prefix}composer_meta`, `${prefix}composer_input`, `${prefix}composer_actions`],
   };
 

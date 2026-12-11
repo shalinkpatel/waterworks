@@ -5,9 +5,7 @@ import { join } from "node:path";
 import type { JsonPatch, Spec } from "@json-render/core";
 import { runTui } from "@json-render/tui";
 import { applyPatches, panelsToSpec, type LegacyPanel } from "../catalog";
-import { buildHyperedgeGadget, renderFlowGraphSvg, type FlowGraphProps } from "../flow";
-import { renderPlotSvg, type PlotProps } from "../plot";
-import { renderSvgImage } from "./math";
+import { handleCommentsKey, handleOverlayKey } from "./chrome";
 import {
   attachBridge,
   wrapWithChrome,
@@ -65,7 +63,14 @@ function parseArgs(argv: string[]): Credentials {
   }
 
   if (urlArg) {
-    const parsed = new URL(urlArg);
+    let parsed: URL;
+    try {
+      parsed = new URL(urlArg);
+    } catch {
+      console.error(`ww canvas view: invalid canvas URL "${urlArg}"`);
+      console.error("Usage: ww canvas view <canvas-url | endpoint-id> | --endpoint <id> --token <token> [--url <base-url>]");
+      process.exit(1);
+    }
     const hash = new URLSearchParams(parsed.hash.replace(/^#/, ""));
     baseUrl = parsed.origin;
     endpoint = hash.get("endpoint") || endpoint;
@@ -134,32 +139,28 @@ async function main() {
 
   const refresh = () => {
     const prev = (app.session.state || {}) as Record<string, unknown>;
-    const composerOpen = Boolean(prev.__wwComposerOpen);
-    const commentsOpen = Boolean(prev.__wwCommentsOpen);
-    const draftText = String(prev.__wwCommentText || "");
     const selectedComment = String(prev.__wwSelectedComment || "");
-    const detailOpen = Boolean(prev.__wwCommentDetailOpen);
-    const detailScroll = Number(prev.__wwCommentDetailScroll || 0);
     const wrapped = wrapWithChrome(currentSpec, {
       title,
       status,
       comments,
       draftLabel: bridge.draft?.label,
     });
+    // Only carry TUI chrome keys across spec.set so agent /state/* patches always take effect.
     wrapped.state = {
       ...(wrapped.state || {}),
-      ...prev,
-      __wwComposerOpen: composerOpen,
-      __wwCommentsOpen: commentsOpen,
-      __wwCommentText: draftText,
+      __wwComposerOpen: Boolean(prev.__wwComposerOpen),
+      __wwCommentsOpen: Boolean(prev.__wwCommentsOpen),
+      __wwCommentText: String(prev.__wwCommentText || ""),
       __wwSelectedComment:
         selectedComment && comments.some((c) => c.id === selectedComment)
           ? selectedComment
           : comments.length > 0
             ? comments[comments.length - 1].id
             : "",
-      __wwCommentDetailOpen: detailOpen,
-      __wwCommentDetailScroll: detailScroll,
+      __wwCommentDetailOpen: Boolean(prev.__wwCommentDetailOpen),
+      __wwCommentDetailScroll: Number(prev.__wwCommentDetailScroll || 0),
+      ...(prev.__wwScrollIdx !== undefined ? { __wwScrollIdx: prev.__wwScrollIdx } : {}),
     };
     app.session.dispatch({ type: "spec.set", spec: wrapped });
     app.tui.redraw();
@@ -219,151 +220,45 @@ async function main() {
     mouse: true,
     keys: (key) => {
       if (!key.alone) return false;
-      if (key.name === "escape") {
-        if (bridge.mode) {
-          bridge.onSetMode(null);
-          return true;
-        }
-        if (app.session.getValue("/__wwComposerOpen")) {
-          bridge.draft = null;
-          app.session.setValue("/__wwComposerOpen", false);
-          refresh();
-          return true;
-        }
-        if (app.session.getValue("/__wwCommentsOpen")) {
-          if (app.session.getValue("/__wwCommentDetailOpen")) {
-            app.session.setValue("/__wwCommentDetailOpen", false);
-            app.tui.redraw();
-            return true;
-          }
-          app.session.setValue("/__wwCommentsOpen", false);
-          refresh();
-          return true;
-        }
+      if (app.session.getValue("/__wwComposerOpen")) return false;
+      if (app.session.getValue("/__wwCommentsOpen")) {
+        return handleCommentsKey(key, comments, app.session, () => app.tui.redraw());
+      }
+      if (bridge.mode) {
+        return handleOverlayKey(key, bridge, () => app.tui.redraw());
+      }
+      if (key.name === "escape" || (key.name === "char" && key.text === "q")) {
         app.stop(undefined, 0);
         return true;
       }
-      if (app.session.getValue("/__wwComposerOpen")) return false;
-      if (app.session.getValue("/__wwCommentsOpen")) {
-        const detailOpen = Boolean(app.session.getValue("/__wwCommentDetailOpen"));
-        if (detailOpen) {
-          if (key.name === "down" || (key.name === "char" && key.text === "j")) {
-            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
-            app.session.setValue("/__wwCommentDetailScroll", cur + 1);
-            app.tui.redraw();
-            return true;
-          }
-          if (key.name === "up" || (key.name === "char" && key.text === "k")) {
-            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
-            app.session.setValue("/__wwCommentDetailScroll", Math.max(0, cur - 1));
-            app.tui.redraw();
-            return true;
-          }
-          if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) {
-            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
-            app.session.setValue("/__wwCommentDetailScroll", cur + 12);
-            app.tui.redraw();
-            return true;
-          }
-          if (key.name === "pageup") {
-            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
-            app.session.setValue("/__wwCommentDetailScroll", Math.max(0, cur - 12));
-            app.tui.redraw();
-            return true;
-          }
-        } else if (comments.length > 0) {
-          if (key.name === "down" || (key.name === "char" && key.text === "j")) {
-            const cur = String(app.session.getValue("/__wwSelectedComment") || "");
-            const idx = comments.findIndex((c) => c.id === cur);
-            const nextIdx = idx < 0 ? 0 : (idx + 1) % comments.length;
-            app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
-            app.tui.redraw();
-            return true;
-          }
-          if (key.name === "up" || (key.name === "char" && key.text === "k")) {
-            const cur = String(app.session.getValue("/__wwSelectedComment") || "");
-            const idx = comments.findIndex((c) => c.id === cur);
-            const nextIdx = idx < 0 ? comments.length - 1 : (idx - 1 + comments.length) % comments.length;
-            app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
-            app.tui.redraw();
-            return true;
-          }
-          if (key.name === "enter") {
-            app.session.setValue("/__wwCommentDetailScroll", 0);
-            app.session.setValue("/__wwCommentDetailOpen", true);
-            app.tui.redraw();
-            return true;
-          }
-        }
-      }
       if (key.name === "char" && key.text === "c") {
-        bridge.onSetMode(bridge.mode === "area" ? null : "area");
+        bridge.onSetMode("area");
         return true;
       }
       if (key.name === "char" && key.text === "e") {
-        bridge.onSetMode(bridge.mode === "element" ? null : "element");
+        bridge.onSetMode("element");
         return true;
       }
       if (key.name === "char" && key.text === "m") {
         bridge.onToggleComments();
         return true;
       }
-      if (key.name === "char" && key.text === "q") {
-        app.stop(undefined, 0);
+      const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
+      const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+      const setScroll = (next: number) => {
+        const clamped = Math.max(0, Math.min(max, next));
+        if (clamped !== cur) {
+          app.session.setValue("/__wwScrollIdx", clamped);
+          app.tui.redraw();
+        }
         return true;
-      }
-      if (bridge.mode === "element" && bridge.hits.length > 0) {
-        if (key.name === "down" || key.name === "right" || key.name === "tab" || (key.name === "char" && key.text === "j")) {
-          const idx = bridge.hits.findIndex((h) => h.key === bridge.hoveredKey);
-          bridge.hoveredKey = bridge.hits[(idx + 1) % bridge.hits.length].key;
-          refresh();
-          return true;
-        }
-        if (key.name === "up" || key.name === "left" || (key.name === "char" && key.text === "k")) {
-          const idx = bridge.hits.findIndex((h) => h.key === bridge.hoveredKey);
-          bridge.hoveredKey = bridge.hits[(idx - 1 + bridge.hits.length) % bridge.hits.length].key;
-          refresh();
-          return true;
-        }
-        if (key.name === "enter") {
-          const hit = bridge.hits.find((h) => h.key === bridge.hoveredKey) ?? bridge.hits[0];
-          if (hit) {
-            const b = bridge.bodyRect;
-            const bw = Math.max(1, b.columns);
-            const bh = Math.max(1, b.rows);
-            bridge.onPickComplete({
-              region: {
-                x: Math.max(0, Math.min(1, (hit.rect.x - b.x) / bw)),
-                y: Math.max(0, Math.min(1, (hit.rect.y - b.y) / bh)),
-                width: Math.max(0, Math.min(1, hit.rect.columns / bw)),
-                height: Math.max(0, Math.min(1, hit.rect.rows / bh)),
-              },
-              panels: [{ id: hit.key, kind: hit.type, title: hit.title }],
-              element: { selector: `[data-spec-key="${hit.key}"]`, tag: hit.type, id: hit.key, classes: "", text: hit.title, panel: hit.key },
-              label: `${hit.type}: ${hit.title}`,
-            });
-          }
-          return true;
-        }
-      }
-      if (!bridge.mode) {
-        const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
-        const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
-        const setScroll = (next: number) => {
-          const clamped = Math.max(0, Math.min(max, next));
-          if (clamped !== cur) {
-            app.session.setValue("/__wwScrollIdx", clamped);
-            refresh();
-          }
-          return true;
-        };
-        if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 1);
-        if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 1);
-        if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + 3);
-        if (key.name === "pageup") return setScroll(cur - 3);
-        if (key.name === "char" && key.text === "g") return setScroll(0);
-        if (key.name === "char" && key.text === "G") return setScroll(max);
-      }
+      };
+      if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 1);
+      if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 1);
+      if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + 3);
+      if (key.name === "pageup") return setScroll(cur - 3);
+      if (key.name === "char" && key.text === "g") return setScroll(0);
+      if (key.name === "char" && key.text === "G") return setScroll(max);
       return false;
     },
     actions: {
@@ -436,39 +331,6 @@ async function main() {
     app.tui.frame.graphics = true;
   }
 
-  let prewarmGen = 0;
-  const prewarmSpec = (s: Spec | null) => {
-    const gen = ++prewarmGen;
-    if (!s?.elements) return;
-    const queue: Array<() => void> = [];
-    for (const el of Object.values(s.elements)) {
-      const p = (el.props || {}) as Record<string, unknown>;
-      if (el.type === "Figure" && typeof p.svg === "string") {
-        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 2000 }); });
-      } else if (el.type === "Plot") {
-        const px = typeof p.width === "number" && p.width < 700 ? 1300 : 2000;
-        const hasLeg = Array.isArray(p.series) && p.series.length > 1;
-        queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps, { omitLegend: hasLeg }), { maxWidthPx: px }); });
-      } else if (el.type === "FlowGraph") {
-        const he = p.hyperedge as { w_e?: number; l1?: number; l2?: number } | undefined;
-        queue.push(() => {
-          const built = he
-            ? buildHyperedgeGadget(Number(he.w_e ?? 120), Number(he.l1 ?? 70), Number(he.l2 ?? -15))
-            : { nodes: (p.nodes as FlowGraphProps["nodes"]) || [], edges: (p.edges as FlowGraphProps["edges"]) || [] };
-          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 2000 });
-        });
-      }
-    }
-    const step = () => {
-      if (stopped || gen !== prewarmGen) return;
-      const job = queue.shift();
-      if (!job) return;
-      try { job(); } catch {}
-      if (queue.length > 0 && !stopped && gen === prewarmGen) setTimeout(step, 15);
-    };
-    if (queue.length > 0) setTimeout(step, 60);
-  };
-
   const applyMessage = (msg: WireMessage) => {
     if (msg.sequence <= sequence) return;
     sequence = msg.sequence;
@@ -482,7 +344,6 @@ async function main() {
           version += 1;
           legacyPanels = [];
           currentSpec = payload.spec as Spec;
-          prewarmSpec(currentSpec);
         } else if (Array.isArray(payload.panels)) {
           legacyPanels = payload.panels as LegacyPanel[];
           currentSpec = panelsToSpec(legacyPanels, title);
@@ -631,8 +492,18 @@ async function main() {
     const ws = new WebSocket(wsUrl, ["ww", `ww-token.${creds.token}`]);
     socket = ws;
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       status = "live";
+      // Re-sync history after socket subscribes so messages acked by a sibling viewer mid-handshake are never missed.
+      try {
+        const res = await fetch(`${creds.baseUrl}/v1/endpoints/${creds.endpoint}/history`, {
+          headers: { authorization: `Bearer ${creds.token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { messages: WireMessage[] };
+          for (const msg of data.messages) applyMessage(msg);
+        }
+      } catch {}
       refresh();
     };
     ws.onmessage = (event) => {

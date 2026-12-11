@@ -116,7 +116,12 @@ export function renderMathImage(
   const color = opts.color ?? "#0f766e";
   const maxWidthPx = Math.max(160, Math.min(3200, Math.round(opts.maxWidthPx ?? 1600)));
   const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
-  if (imageCache.has(key)) return imageCache.get(key) ?? null;
+  if (imageCache.has(key)) {
+    const hit = imageCache.get(key) ?? null;
+    imageCache.delete(key);
+    imageCache.set(key, hit);
+    return hit;
+  }
 
   try {
     const { adaptor, input, document } = getConverter();
@@ -168,8 +173,11 @@ export interface SvgRaster {
   aspect: number;
 }
 
-const svgCache = new Map<string, SvgRaster | null>();
-const MAX_SVG_CACHE = 256;
+const svgCache = new Map<string, { raster: SvgRaster | null; bytes: number }>();
+const MAX_SVG_CACHE = 128;
+const MAX_SVG_CACHE_BYTES = 128 * 1024 * 1024;
+const MAX_SVG_HEIGHT_PX = 3600;
+let svgCacheBytes = 0;
 
 const TUI_SVG_VARS: Record<string, string> = {
   "--bg": "none",
@@ -258,12 +266,26 @@ export function renderSvgImage(
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   }
   const key = `${maxWidthPx}\0${svg}`;
-  if (svgCache.has(key)) return svgCache.get(key) ?? null;
+  const cached = svgCache.get(key);
+  if (cached !== undefined) {
+    svgCache.delete(key);
+    svgCache.set(key, cached);
+    return cached.raster;
+  }
 
   try {
     const { Resvg } = getResvg();
+    // Clamp absurdly tall viewBoxes so an adversarial SVG cannot allocate huge RGBA buffers.
+    const vbMatch = /\bviewBox="([^"]+)"/i.exec(svg);
+    let fitTo: { mode: "width" | "height"; value: number } = { mode: "width", value: maxWidthPx };
+    if (vbMatch) {
+      const p = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+      if (p.length === 4 && p[2] > 0 && p[3] > 0 && (maxWidthPx * p[3]) / p[2] > MAX_SVG_HEIGHT_PX) {
+        fitTo = { mode: "height", value: MAX_SVG_HEIGHT_PX };
+      }
+    }
     const resvg = new Resvg(svg, {
-      fitTo: { mode: "width", value: maxWidthPx },
+      fitTo,
       font: { loadSystemFonts: true, defaultFontFamily: "DejaVu Sans" },
     });
     const rendered = resvg.render();
@@ -276,14 +298,19 @@ export function renderSvgImage(
       heightPx: rendered.height,
       aspect: rendered.width / Math.max(1, rendered.height),
     };
-    if (svgCache.size >= MAX_SVG_CACHE) {
-      const oldest = svgCache.keys().next().value;
-      if (oldest !== undefined) svgCache.delete(oldest);
+    const entryBytes = pixels.byteLength + png.byteLength;
+    while (svgCache.size > 0 && (svgCache.size >= MAX_SVG_CACHE || svgCacheBytes + entryBytes > MAX_SVG_CACHE_BYTES)) {
+      const oldestKey = svgCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const old = svgCache.get(oldestKey)!;
+      svgCache.delete(oldestKey);
+      svgCacheBytes = Math.max(0, svgCacheBytes - old.bytes);
     }
-    svgCache.set(key, raster);
+    svgCache.set(key, { raster, bytes: entryBytes });
+    svgCacheBytes += entryBytes;
     return raster;
   } catch {
-    if (svgCache.size < MAX_SVG_CACHE) svgCache.set(key, null);
+    if (svgCache.size < MAX_SVG_CACHE) svgCache.set(key, { raster: null, bytes: 0 });
     return null;
   }
 }
@@ -334,7 +361,8 @@ export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Ui
         old.img.sent = false;
         old.img.columns = 0;
         old.img.rows = 0;
-        f.graphicsOut.push(`\x1b_Ga=d,d=i,i=${old.img.id},q=2\x1b\\`);
+        // Uppercase d=I frees stored image data in the terminal (lowercase d=i only deletes placements).
+        f.graphicsOut.push(`\x1b_Ga=d,d=I,i=${old.img.id},q=2\x1b\\`);
       }
       let wire = kittyWireCache.get(image);
       if (!wire) {

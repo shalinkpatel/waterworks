@@ -109,12 +109,7 @@ defmodule Ww.Mailbox do
 
   @impl true
   def handle_info({:DOWN, _monitor, :process, pid, _reason}, %{canvas?: true} = state) do
-    if Map.has_key?(state.subscribers, pid) do
-      remove_presence(state.id, pid)
-      {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
-    else
-      {:noreply, state}
-    end
+    {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
   end
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = state) do

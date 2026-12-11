@@ -153,6 +153,18 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
     return n;
   };
 
+  const minMax = (arr: number[], dLo: number, dHi: number): [number, number] => {
+    if (arr.length === 0) return [dLo, dHi];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < arr.length; i++) {
+      const v = arr[i];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return [lo, hi];
+  };
+
   // X range
   let xLo = 0;
   let xHi = Math.max(1, categories.length - 1);
@@ -161,8 +173,9 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
     for (const s of active) for (const p of s.points) xs.push(tx(p.x));
     for (const rl of props.refLines || []) if (rl.axis === "x") xs.push(tx(rl.value));
     if (props.quadrant) xs.push(tx(props.quadrant.x0));
-    xLo = props.xMin !== undefined ? tx(props.xMin) : xs.length ? Math.min(...xs) : 0;
-    xHi = props.xMax !== undefined ? tx(props.xMax) : xs.length ? Math.max(...xs) : 1;
+    const [dLo, dHi] = minMax(xs, 0, 1);
+    xLo = props.xMin !== undefined ? tx(props.xMin) : dLo;
+    xHi = props.xMax !== undefined ? tx(props.xMax) : dHi;
     if (xHi <= xLo) {
       xLo -= 0.5;
       xHi += 0.5;
@@ -199,8 +212,9 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
       for (const rl of props.refLines || []) if (rl.axis === "y") ys.push(rl.value);
       if (props.quadrant) ys.push(props.quadrant.y0);
     }
-    let lo = fixedMin !== undefined ? fixedMin : ys.length ? Math.min(...ys) : 0;
-    let hi = fixedMax !== undefined ? fixedMax : ys.length ? Math.max(...ys) : 1;
+    const [dLo, dHi] = minMax(ys, 0, 1);
+    let lo = fixedMin !== undefined ? fixedMin : dLo;
+    let hi = fixedMax !== undefined ? fixedMax : dHi;
     if (hasBar && fixedMin === undefined) lo = Math.min(0, lo);
     if (hi <= lo) {
       lo -= 0.5;
@@ -225,13 +239,17 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
   const xTicks: Array<{ pos: number; label: string }> = [];
   if (xScale === "category") {
     for (const c of categories) xTicks.push({ pos: sx(c), label: c });
-  } else if (xScale === "log10") {
+  } else if (xScale === "log10" || xScale === "log2") {
     for (let e = Math.ceil(xLo); e <= Math.floor(xHi); e++) {
-      xTicks.push({ pos: L + ((e - xLo) / (xHi - xLo)) * (R - L), label: fmtTick(e, "log10", props.xSuffix ?? "") });
+      xTicks.push({ pos: L + ((e - xLo) / (xHi - xLo)) * (R - L), label: fmtTick(e, xScale, props.xSuffix ?? "") });
     }
-  } else if (xScale === "log2") {
-    for (let e = Math.ceil(xLo); e <= Math.floor(xHi); e++) {
-      xTicks.push({ pos: L + ((e - xLo) / (xHi - xLo)) * (R - L), label: fmtTick(e, "log2", props.xSuffix ?? "") });
+    if (xTicks.length < 2) {
+      xTicks.length = 0;
+      for (let i = 0; i <= 4; i++) {
+        const v = xLo + (i / 4) * (xHi - xLo);
+        const orig = xScale === "log10" ? Math.pow(10, v) : Math.pow(2, v);
+        xTicks.push({ pos: L + (i / 4) * (R - L), label: fmtTick(orig, "linear", props.xSuffix ?? "") });
+      }
     }
   } else {
     for (let i = 0; i <= 5; i++) {
@@ -313,7 +331,7 @@ export function renderPlotSvg(
 ): string {
   const hidden = opts?.hidden;
   const omitLegend = Boolean(opts?.omitLegend);
-  const lay = computePlotLayout(props);
+  const lay = computePlotLayout(props, hidden);
   const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
   const svgH = omitLegend ? H : H + 28;
   const out: string[] = [];
@@ -378,7 +396,6 @@ export function renderPlotSvg(
   const nBars = Math.max(1, barSeriesIds.length);
   const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
   const barW = Math.min(44, (catStep * 0.68) / nBars);
-  const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
 
   props.series.forEach((s, si) => {
     if (hidden?.has(s.id)) return;
@@ -388,6 +405,7 @@ export function renderPlotSvg(
     if (kind === "bar") {
       const bi = barSeriesIds.indexOf(s.id);
       const off = (bi - (nBars - 1) / 2) * (barW + 3);
+      const zeroY = Math.min(B, Math.max(T, sy(0, ax)));
       for (const p of s.points) {
         const cx = sx(p.x) + off;
         const py = sy(p.y, ax);

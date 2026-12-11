@@ -24,10 +24,6 @@ export interface FlowGraphProps {
   tagTone?: "accent" | "amber" | "muted";
   nodes: FlowNode[];
   edges: FlowEdge[];
-  /** Optional signed unary relief per movable node: positive favors moving to T (sink), negative favors staying in S (source). */
-  unaryRelief?: Record<string, number>;
-  /** Shared cold hyperedge weight w_e (when modeling an alpha-expansion hyperedge gadget). */
-  sharedWeight?: number;
   caption?: string;
   size?: number;
 }
@@ -84,23 +80,24 @@ export function solveExactMinCut(nodes: FlowNode[], edges: FlowEdge[]): { optInT
   return { optInT, optCap: Number.isFinite(bestCap) ? bestCap : 0 };
 }
 
-/** Given chosen variable assignments inT (movable vars), optimally places auxiliary nodes and evaluates cut capacity. */
+/** Given chosen variable assignments inT (movable vars), optimally places non-movable intermediate nodes and evaluates cut capacity. */
 export function evaluatePartition(
   nodes: FlowNode[],
   edges: FlowEdge[],
   varInT: ReadonlySet<string>,
+  preSolved?: { optInT: Set<string>; optCap: number },
 ): CutResult {
   const src = nodes.find((n) => n.role === "source")?.id ?? "s";
   const snk = nodes.find((n) => n.role === "sink")?.id ?? "t";
-  const auxIds = nodes.filter((n) => n.role === "aux").map((n) => n.id);
+  const freeIds = nodes.filter((n) => !n.movable && n.id !== src && n.id !== snk).map((n) => n.id);
 
-  // Optimize aux node sides (typically 2 aux nodes: a_e and b_{e,v}) given fixed movable vars
+  // Optimize all non-movable intermediate nodes (aux + fixed vars) given chosen movable vars (shortcut: caps at 12 free nodes)
   let bestCap = Infinity;
   let bestInT = new Set<string>([snk, ...varInT]);
-  const ak = Math.min(auxIds.length, 6);
-  for (let am = 0; am < (1 << ak); am++) {
+  const fk = Math.min(freeIds.length, 12);
+  for (let am = 0; am < (1 << fk); am++) {
     const cand = new Set<string>([snk, ...varInT]);
-    for (let i = 0; i < ak; i++) if ((am >> i) & 1) cand.add(auxIds[i]);
+    for (let i = 0; i < fk; i++) if ((am >> i) & 1) cand.add(freeIds[i]);
     let cap = 0;
     let ok = true;
     for (const e of edges) {
@@ -120,7 +117,7 @@ export function evaluatePartition(
     if (!bestInT.has(e.from) && bestInT.has(e.to)) cutEdges.add(idx);
   });
 
-  const { optInT, optCap } = solveExactMinCut(nodes, edges);
+  const { optInT, optCap } = preSolved ?? solveExactMinCut(nodes, edges);
   const vars = nodes.filter((n) => n.movable);
   const movedVars = vars.filter((v) => bestInT.has(v.id)).map((v) => v.label);
   const stayedVars = vars.filter((v) => !bestInT.has(v.id)).map((v) => v.label);
@@ -139,9 +136,9 @@ function esc(s: string): string {
 
 /** Pure SVG renderer for TUI (supports optional manual node partition override, else exact optimal min-cut). */
 export function renderFlowGraphSvg(props: FlowGraphProps, manualVarInT?: ReadonlySet<string> | null): string {
-  const { optInT } = solveExactMinCut(props.nodes, props.edges);
-  const varsInT = manualVarInT ?? new Set(props.nodes.filter((n) => n.movable && optInT.has(n.id)).map((n) => n.id));
-  const res = evaluatePartition(props.nodes, props.edges, varsInT);
+  const opt = solveExactMinCut(props.nodes, props.edges);
+  const varsInT = manualVarInT ?? new Set(props.nodes.filter((n) => n.movable && opt.optInT.has(n.id)).map((n) => n.id));
+  const res = evaluatePartition(props.nodes, props.edges, varsInT, opt);
   const byId = new Map(props.nodes.map((n) => [n.id, n]));
   const out: string[] = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 310" font-family="DejaVu Sans, sans-serif">`);

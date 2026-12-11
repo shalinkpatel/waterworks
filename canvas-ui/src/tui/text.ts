@@ -57,17 +57,26 @@ export function resolvePlotWidthPct(cols: number, explicitPct: unknown): number 
 
 export function centeredRect(rect: Rect, pct: number, minW = 24): Rect {
   if (pct >= 100) return rect;
-  const w = Math.max(minW, Math.floor((rect.columns * pct) / 100));
+  const w = Math.min(rect.columns, Math.max(minW, Math.floor((rect.columns * pct) / 100)));
   return {
-    x: rect.x + Math.floor((rect.columns - w) / 2),
+    x: rect.x + Math.max(0, Math.floor((rect.columns - w) / 2)),
     y: rect.y,
-    columns: Math.min(rect.columns, w),
+    columns: w,
     rows: rect.rows,
   };
 }
 
 export function stripMd(raw: string): string {
   return raw.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+}
+
+function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const val = cache.get(key);
+  if (val !== undefined) {
+    cache.delete(key);
+    cache.set(key, val);
+  }
+  return val;
 }
 
 function lruSet<K, V>(cache: Map<K, V>, key: K, val: V, limit: number): V {
@@ -83,28 +92,28 @@ const unicodeCache = new Map<string, string>();
 
 /** Clean readable Unicode fallback for LaTeX inside box borders, slider labels, and width estimates. */
 export function latexToUnicode(raw: string): string {
-  const hit = unicodeCache.get(raw);
+  const hit = lruGet(unicodeCache, raw);
   if (hit !== undefined) return hit;
   const out = raw
     .replace(/\$([^$\n]+)\$/g, (_, m: string) =>
       m
-        .replace(/\\alpha/g, "α")
-        .replace(/\\beta/g, "β")
-        .replace(/\\gamma/g, "γ")
-        .replace(/\\lambda/g, "λ")
-        .replace(/\\Delta/g, "Δ")
-        .replace(/\\Phi/g, "Φ")
-        .replace(/\\Sigma|\\sum/g, "Σ")
-        .replace(/\\infty/g, "∞")
+        .replace(/\\alpha(?![A-Za-z])/g, "α")
+        .replace(/\\beta(?![A-Za-z])/g, "β")
+        .replace(/\\gamma(?![A-Za-z])/g, "γ")
+        .replace(/\\lambda(?![A-Za-z])/g, "λ")
+        .replace(/\\Delta(?![A-Za-z])/g, "Δ")
+        .replace(/\\Phi(?![A-Za-z])/g, "Φ")
+        .replace(/\\(?:Sigma|sum)(?![A-Za-z])/g, "Σ")
+        .replace(/\\infty(?![A-Za-z])/g, "∞")
         .replace(/\\text\{([^}]+)\}/g, "$1")
         .replace(/\\mathcal\{([^}]+)\}/g, "$1")
         .replace(/\\mathbf\{1\}/g, "1")
-        .replace(/\\dots/g, "…")
-        .replace(/\\le/g, "≤")
-        .replace(/\\ge/g, "≥")
-        .replace(/\\in/g, "∈")
-        .replace(/\\times/g, "×")
-        .replace(/\\to/g, "→")
+        .replace(/\\dots(?![A-Za-z])/g, "…")
+        .replace(/\\leq?(?![A-Za-z])/g, "≤")
+        .replace(/\\geq?(?![A-Za-z])/g, "≥")
+        .replace(/\\in(?![A-Za-z])/g, "∈")
+        .replace(/\\times(?![A-Za-z])/g, "×")
+        .replace(/\\to(?![A-Za-z])/g, "→")
         .replace(/_\{?0\}?/g, "₀")
         .replace(/_\{?1\}?/g, "₁")
         .replace(/_\{?2\}?/g, "₂")
@@ -199,7 +208,7 @@ export function wrapInlineMathLine(line: string, maxCols: number, contIndent = "
   if (maxCols <= 8) return [line];
   const safeCols = Math.max(12, maxCols - 1);
   const key = `${safeCols}\0${contIndent}\0${line}`;
-  const hit = wrapCache.get(key);
+  const hit = lruGet(wrapCache, key);
   if (hit !== undefined) return hit;
 
   const pieces: string[] = [];
@@ -308,7 +317,7 @@ const eqRowsCache = new Map<string, number>();
 /** Exact intrinsic row height of a display equation given horizontal inner column budget. */
 export function measureEquationRows(latex: string, innerCols: number): number {
   const key = `${innerCols}\0${latex}`;
-  const hit = eqRowsCache.get(key);
+  const hit = lruGet(eqRowsCache, key);
   if (hit !== undefined) return hit;
   const raster = renderMathImage(latex, { display: true, color: "#2dd4bf", maxWidthPx: 2600 });
   if (!raster) return 2;

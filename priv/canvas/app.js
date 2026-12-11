@@ -102,7 +102,6 @@ function setStatus(text) {
 
 // Set once this canvas's endpoint is gone (Disconnect, or core.shutdown.v1): stop reconnecting.
 let closed = null;
-let everOpened = false;
 function closeCanvas(reason) {
   closed = reason;
   socket = undefined;
@@ -142,14 +141,17 @@ async function connect() {
   const current = new WebSocket(url, ["ww", `ww-token.${creds.token}`]);
   socket = current;
 
-  current.onopen = () => {
-    // If the server restarted while this tab was open, reload once so updated app.js/spec.js take effect.
-    if (everOpened) {
-      location.reload();
-      return;
-    }
-    everOpened = true;
+  current.onopen = async () => {
     setStatus("live");
+    // Re-sync history after socket subscribes so messages acked by a sibling viewer mid-handshake are never missed.
+    try {
+      const response = await fetch(`/v1/endpoints/${creds.id}/history`, {
+        headers: { authorization: `Bearer ${creds.token}` },
+      });
+      if (response.ok) {
+        for (const message of (await response.json()).messages) apply(message);
+      }
+    } catch {}
     render();
     reportErrors();
   };
@@ -234,7 +236,7 @@ function syncSpec() {
     return;
   }
   if (!specLoading) {
-    specLoading = import(`./spec.js?t=${Date.now()}`)
+    specLoading = import("./spec.js")
       .then((mod) => {
         const handle = mod.mountSpecRenderer(container, { onAction: sendAction });
         specRuntime = { mod, handle, version: 0, appliedPatches: 0, appliedDataSeq: 0, effectiveSpec: null };
