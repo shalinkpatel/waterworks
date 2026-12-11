@@ -133,12 +133,13 @@ async function main() {
   let bridge!: TuiInteractionBridge;
 
   const refresh = () => {
-    const composerOpen = Boolean(app.session.getValue("/__wwComposerOpen"));
-    const commentsOpen = Boolean(app.session.getValue("/__wwCommentsOpen"));
-    const draftText = String(app.session.getValue("/__wwCommentText") || "");
-    const selectedComment = String(app.session.getValue("/__wwSelectedComment") || "");
-    const detailOpen = Boolean(app.session.getValue("/__wwCommentDetailOpen"));
-    const detailScroll = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
+    const prev = (app.session.state || {}) as Record<string, unknown>;
+    const composerOpen = Boolean(prev.__wwComposerOpen);
+    const commentsOpen = Boolean(prev.__wwCommentsOpen);
+    const draftText = String(prev.__wwCommentText || "");
+    const selectedComment = String(prev.__wwSelectedComment || "");
+    const detailOpen = Boolean(prev.__wwCommentDetailOpen);
+    const detailScroll = Number(prev.__wwCommentDetailScroll || 0);
     const wrapped = wrapWithChrome(currentSpec, {
       title,
       status,
@@ -147,6 +148,7 @@ async function main() {
     });
     wrapped.state = {
       ...(wrapped.state || {}),
+      ...prev,
       __wwComposerOpen: composerOpen,
       __wwCommentsOpen: commentsOpen,
       __wwCommentText: draftText,
@@ -183,7 +185,7 @@ async function main() {
         app.session.setValue("/__wwComposerOpen", false);
         app.session.setValue("/__wwCommentsOpen", false);
       }
-      refresh();
+      app.tui.redraw();
     },
     onToggleComments: () => {
       bridge.mode = null;
@@ -191,7 +193,7 @@ async function main() {
       app.session.setValue("/__wwComposerOpen", false);
       app.session.setValue("/__wwCommentDetailOpen", false);
       app.session.setValue("/__wwCommentsOpen", next);
-      refresh();
+      app.tui.redraw();
     },
     onPickComplete: (draft: DraftSelection) => {
       bridge.mode = null;

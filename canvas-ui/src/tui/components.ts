@@ -284,24 +284,54 @@ function drawCardBox(frame: Frame, rect: Rect, title?: string, tag?: string, bor
   return inset(inner, [0, 1]);
 }
 
+function wrapPills(pills: Array<{ label?: string; value?: string }>, cols: number): string[] {
+  const maxW = Math.max(16, cols);
+  const out: string[] = [];
+  let cur = "";
+  for (const p of pills) {
+    const tok = `[${p.label ?? ""}: ${p.value ?? ""}]`;
+    if (!cur) {
+      cur = tok;
+    } else if (cur.length + 2 + tok.length <= maxW) {
+      cur += `  ${tok}`;
+    } else {
+      out.push(cur);
+      cur = tok;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 const Header = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
   const { x, y, columns, rows } = ctx.rect;
   if (columns <= 0 || rows <= 0) return;
   let row = y;
   if (typeof props.kicker === "string" && props.kicker && row < y + rows) {
-    text(ctx.frame, x, row++, props.kicker.toUpperCase(), ctx.frame.theme.primary, ctx.rect);
+    for (const wl of wrapInlineMathLine(props.kicker.toUpperCase(), columns)) {
+      if (row >= y + rows) break;
+      text(ctx.frame, x, row++, wl, ctx.frame.theme.primary, ctx.rect);
+    }
   }
   if (typeof props.title === "string" && row < y + rows) {
-    text(ctx.frame, x, row++, props.title, { bold: true }, ctx.rect);
+    for (const wl of wrapInlineMathLine(props.title, columns)) {
+      if (row >= y + rows) break;
+      drawInlineMathLine(ctx.frame, x, row++, columns, wl, { bold: true }, ctx.rect);
+    }
   }
   if (typeof props.subtitle === "string" && props.subtitle && row < y + rows) {
-    drawInlineMathLine(ctx.frame, x, row++, columns, props.subtitle, ctx.frame.theme.muted, ctx.rect);
+    for (const wl of wrapInlineMathLine(props.subtitle, columns)) {
+      if (row >= y + rows) break;
+      drawInlineMathLine(ctx.frame, x, row++, columns, wl, ctx.frame.theme.muted, ctx.rect);
+    }
   }
   const pills = Array.isArray(props.pills) ? (props.pills as Array<{ label?: string; value?: string }>) : [];
   if (pills.length > 0 && row < y + rows) {
-    const line = pills.map((p) => `[${p.label ?? ""}: ${p.value ?? ""}]`).join("  ");
-    text(ctx.frame, x, row++, line, ctx.frame.theme.muted, ctx.rect);
+    for (const pl of wrapPills(pills, columns)) {
+      if (row >= y + rows) break;
+      text(ctx.frame, x, row++, pl, ctx.frame.theme.muted, ctx.rect);
+    }
   }
   if (row < y + rows) {
     text(ctx.frame, x, row, "─".repeat(Math.max(1, columns)), ctx.frame.theme.border, ctx.rect);
@@ -351,21 +381,18 @@ const Callout = (ctx: ComponentRenderContext) => {
   const inner = drawCardBox(ctx.frame, ctx.rect, title, undefined, tone);
   if (inner.rows <= 0 || inner.columns <= 0) return;
   const style = toneStyle(ctx.frame, tone);
-  const words = content.split(/\s+/);
   let row = inner.y;
-  let line = "";
-  for (const w of words) {
-    if (!line) {
-      line = w;
-    } else if (line.length + 1 + w.length <= inner.columns) {
-      line += " " + w;
-    } else {
-      if (row < inner.y + inner.rows) drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, line, style, inner);
-      line = w;
+  for (const para of content.split("\n")) {
+    if (row >= inner.y + inner.rows) break;
+    if (para.trim() === "") {
+      row++;
+      continue;
     }
-  }
-  if (line && row < inner.y + inner.rows) {
-    drawInlineMathLine(ctx.frame, inner.x, row, inner.columns, line, style, inner);
+    const clean = para.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+    for (const wl of wrapInlineMathLine(clean, inner.columns)) {
+      if (row >= inner.y + inner.rows) break;
+      drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, wl, style, inner);
+    }
   }
 };
 
@@ -375,14 +402,16 @@ const INLINE_MATH_RE = /(\\\(.+?\\\)|\$[^$\n]+\$)/g;
 function estimateVisualLen(token: string): number {
   if (token.startsWith("$") || token.startsWith("\\(")) {
     const inner = token.startsWith("\\(") ? token.slice(2, -2) : token.slice(1, -1);
-    return Math.max(2, Math.min(28, Math.ceil(latexToUnicode(`$${inner}$`).length * 1.15)));
+    return Math.max(2, Math.min(32, Math.ceil(latexToUnicode(`$${inner}$`).length * 1.35) + 1));
   }
   return token.length;
 }
 
 /** Word-wraps a single paragraph line while keeping `$...$` / `\(...\)` expressions unbroken. */
 function wrapInlineMathLine(line: string, maxCols: number, contIndent = ""): string[] {
+  const safeCols = Math.max(12, maxCols - 1);
   if (maxCols <= 8) return [line];
+  maxCols = safeCols;
   const pieces: string[] = [];
   let last = 0;
   INLINE_MATH_RE.lastIndex = 0;
@@ -538,7 +567,7 @@ const Table = (ctx: ComponentRenderContext) => {
         widths[c] ?? 12,
       ),
     );
-    const maxLines = Math.max(1, ...wrappedCells.map((wc) => Math.min(3, wc.length)));
+    const maxLines = Math.max(1, ...wrappedCells.map((wc) => Math.min(8, wc.length)));
     for (let li = 0; li < maxLines && row < y + H; li++) {
       let rx = x;
       for (let c = 0; c < nCols; c++) {
@@ -562,12 +591,25 @@ const Equation = (ctx: ComponentRenderContext) => {
   if (inner.rows <= 0 || inner.columns <= 0) return;
 
   let row = inner.y;
-  if (typeof props.prose === "string" && props.prose && row < inner.y + inner.rows) {
-    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, props.prose, ctx.frame.theme.muted, inner);
+  if (typeof props.prose === "string" && props.prose) {
+    for (const wl of wrapInlineMathLine(props.prose.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)) {
+      if (row >= inner.y + inner.rows) break;
+      drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, wl, ctx.frame.theme.muted, inner);
+    }
   }
   const vars = Array.isArray(props.vars) ? (props.vars as Array<{ sym?: string; desc?: string }>) : [];
-  const hasNote = typeof props.note === "string" && Boolean(props.note);
-  const remainingTotal = Math.max(1, inner.y + inner.rows - row);
+  const wrappedVars = vars.map((v) =>
+    wrapInlineMathLine(
+      `  $${String(v.sym ?? "")}$ — ${String(v.desc ?? "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1")}`,
+      inner.columns,
+      "    ",
+    ),
+  );
+  const noteLines = typeof props.note === "string" && props.note
+    ? wrapInlineMathLine(String(props.note).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)
+    : [];
+  const footerRows = wrappedVars.reduce((n, ls) => n + ls.length, 0) + noteLines.length;
+  const remainingTotal = Math.max(1, inner.y + inner.rows - row - footerRows);
 
   const latex = String(props.latex ?? "");
   // Fixed maxWidthPx so display equations keep one stable cache entry & Kitty image ID across scrolls.
@@ -590,14 +632,15 @@ const Equation = (ctx: ComponentRenderContext) => {
     text(ctx.frame, inner.x, row++, latex, { ...ctx.frame.theme.primary, bold: true }, inner);
   }
 
-  for (const v of vars) {
-    if (row >= inner.y + inner.rows - (hasNote ? 1 : 0)) break;
-    const sym = String(v.sym ?? "");
-    const desc = String(v.desc ?? "");
-    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, `  $${sym}$ — ${desc}`, ctx.frame.theme.muted, inner);
+  for (const vLines of wrappedVars) {
+    for (const wl of vLines) {
+      if (row >= inner.y + inner.rows - noteLines.length) break;
+      drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, wl, ctx.frame.theme.muted, inner);
+    }
   }
-  if (hasNote && row < inner.y + inner.rows) {
-    text(ctx.frame, inner.x, row, String(props.note), ctx.frame.theme.muted, inner);
+  for (const nl of noteLines) {
+    if (row >= inner.y + inner.rows) break;
+    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, nl, ctx.frame.theme.muted, inner);
   }
 };
 
@@ -616,11 +659,16 @@ const Figure = (ctx: ComponentRenderContext) => {
   if (inner.rows <= 0 || inner.columns <= 0) return;
 
   let row = inner.y;
-  if (typeof props.subtitle === "string" && props.subtitle && row < inner.y + inner.rows) {
-    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, props.subtitle, ctx.frame.theme.muted, inner);
+  if (typeof props.subtitle === "string" && props.subtitle) {
+    for (const wl of wrapInlineMathLine(props.subtitle.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)) {
+      if (row >= inner.y + inner.rows) break;
+      drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, wl, ctx.frame.theme.muted, inner);
+    }
   }
-  const hasCap = typeof props.caption === "string" && Boolean(props.caption);
-  const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
+  const capLines = typeof props.caption === "string" && props.caption
+    ? wrapInlineMathLine(String(props.caption).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)
+    : [];
+  const availRows = Math.max(1, inner.y + inner.rows - row - capLines.length);
   // Quantized 2x Retina width (2000px full-width, 1300px half-width); crisp on Retina while fitting 10+ charts in 48MB terminal VRAM LRU.
   const targetPx = inner.columns >= 80 ? 2000 : 1300;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
@@ -636,8 +684,9 @@ const Figure = (ctx: ComponentRenderContext) => {
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, "[SVG figure]", ctx.frame.theme.muted, inner);
   }
-  if (hasCap && row < inner.y + inner.rows) {
-    drawInlineMathLine(ctx.frame, inner.x, row, inner.columns, String(props.caption), ctx.frame.theme.muted, inner);
+  for (const cl of capLines) {
+    if (row >= inner.y + inner.rows) break;
+    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, cl, ctx.frame.theme.muted, inner);
   }
 };
 
@@ -797,16 +846,21 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
     const computeGeometry = (rect: Rect, props: PlotProps, hidden: Set<string>) => {
       const inner = inset(rect, [1, 2]);
       let row = inner.y;
-      if (typeof props.subtitle === "string" && props.subtitle && row < inner.y + inner.rows) {
-        row += 1;
-      }
+      const subLines = typeof props.subtitle === "string" && props.subtitle
+        ? wrapInlineMathLine(props.subtitle.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)
+        : [];
+      row += subLines.length;
       const hasLegend = props.series.length > 1;
       const legend = hasLegend
         ? computeLegendPills(props, hidden, inner.x, row, inner.columns)
         : { pills: [], rowsUsed: 0 };
       const legendY = row;
       row += legend.rowsUsed;
-      const availRows = Math.max(1, inner.y + inner.rows - row - 1);
+      const capLines = typeof props.caption === "string" && props.caption
+        ? wrapInlineMathLine(props.caption.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)
+        : [];
+      const footerRows = Math.max(1, capLines.length);
+      const availRows = Math.max(1, inner.y + inner.rows - row - footerRows);
       const lay = computePlotLayout(props);
       const svgH = hasLegend ? lay.H : lay.H + 28;
       const aspect = lay.W / Math.max(1, svgH);
@@ -817,7 +871,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
       const iRect: Rect = { x: xOff, y: yOff, columns: imgCols, rows: imgRows };
       const footerY = Math.min(inner.y + inner.rows - 1, row + availRows);
-      return { inner, lay, svgH, hasLegend, legend, legendY, iRect, footerY };
+      return { inner, lay, svgH, hasLegend, legend, legendY, subLines, capLines, iRect, footerY };
     };
 
     const draw = (part: Part<PlotTuiState, Empty, PlotTuiProps>) => {
@@ -827,12 +881,12 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       const inner = drawCardBox(frame, rect, pp.title, pp.tag);
       if (inner.rows <= 0 || inner.columns <= 0) return;
 
-      let row = inner.y;
-      if (typeof pp.subtitle === "string" && pp.subtitle && row < inner.y + inner.rows) {
-        drawInlineMathLine(frame, inner.x, row++, inner.columns, pp.subtitle, frame.theme.muted, inner);
-      }
-
       const geo = computeGeometry(rect, pp, hidden);
+      let row = inner.y;
+      for (const sl of geo.subLines) {
+        if (row >= inner.y + inner.rows) break;
+        drawInlineMathLine(frame, inner.x, row++, inner.columns, sl, frame.theme.muted, inner);
+      }
 
       // Interactive legend pills (click to show/hide series)
       if (geo.hasLegend) {
@@ -918,16 +972,24 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         });
       }
 
-      // Bottom row: full single-line hover readout while hovering, otherwise caption (or hint)
+      // Bottom rows: hover readout while hovering, otherwise full wrapped caption (or hint)
       if (geo.footerY < inner.y + inner.rows) {
         if (hov) {
           const flatTip = hov.tooltip.replace(/\s*\n+\s*/g, " · ");
           const line = `◎ ${hov.seriesName} · ${flatTip}`;
-          text(frame, inner.x, geo.footerY, line.slice(0, inner.columns), { fg: "#fbbf24", bold: true }, inner);
-        } else if (typeof pp.caption === "string" && pp.caption) {
-          drawInlineMathLine(frame, inner.x, geo.footerY, inner.columns, pp.caption, frame.theme.muted, inner);
+          let fy = geo.footerY;
+          for (const wl of wrapPlain(line, inner.columns)) {
+            if (fy >= inner.y + inner.rows) break;
+            text(frame, inner.x, fy++, wl, { fg: "#fbbf24", bold: true }, inner);
+          }
+        } else if (geo.capLines.length > 0) {
+          let fy = geo.footerY;
+          for (const cl of geo.capLines) {
+            if (fy >= inner.y + inner.rows) break;
+            drawInlineMathLine(frame, inner.x, fy++, inner.columns, cl, frame.theme.muted, inner);
+          }
         } else if (geo.hasLegend) {
-          text(frame, inner.x, geo.footerY, "Hover chart for crosshair readout · Click legend items to toggle series", frame.theme.muted, inner);
+          text(frame, inner.x, geo.footerY, "Hover chart for crosshair readout · Click legend items to toggle series".slice(0, inner.columns), frame.theme.muted, inner);
         }
       }
     };
@@ -1226,9 +1288,9 @@ const flowGraphPrimitive = definePrimitive<Empty, Empty, FlowTuiProps, FlowTuiPa
       }
       return null;
     };
-    const imgRectFor = (rect: Rect, hasCap: boolean): Rect => {
+    const imgRectFor = (rect: Rect, capRows: number): Rect => {
       const inner = inset(rect, [1, 2]);
-      const availRows = Math.max(1, inner.rows - (hasCap ? 1 : 0));
+      const availRows = Math.max(1, inner.rows - capRows);
       const asp = 920 / 310;
       const desiredRows = Math.max(3, Math.round(inner.columns / (asp * 2.0)));
       const imgRows = Math.min(availRows, desiredRows);
@@ -1243,23 +1305,29 @@ const flowGraphPrimitive = definePrimitive<Empty, Empty, FlowTuiProps, FlowTuiPa
       const tagText = manual ? `${props.tag ? props.tag + " · " : ""}manual (click s/t to snap)` : props.tag;
       const inner = drawCardBox(frame, rect, props.title, tagText);
       if (inner.rows <= 0 || inner.columns <= 0) return;
-      const hasCap = Boolean(props.caption);
-      const iRect = imgRectFor(rect, hasCap);
+      const capLines = props.caption
+        ? wrapInlineMathLine(String(props.caption).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), inner.columns)
+        : [];
+      const iRect = imgRectFor(rect, capLines.length);
       const svg = renderFlowGraphSvg(props.flowProps, manual);
       const targetPx = inner.columns >= 80 ? 2000 : 1300;
       const raster = renderSvgImage(svg, { maxWidthPx: targetPx });
       if (raster) {
         drawCachedImage(frame, iRect, raster.image, raster.png);
       }
-      if (hasCap && iRect.y + iRect.rows < inner.y + inner.rows) {
-        drawInlineMathLine(frame, inner.x, iRect.y + iRect.rows, inner.columns, String(props.caption), frame.theme.muted, inner);
+      let cy = iRect.y + iRect.rows;
+      for (const cl of capLines) {
+        if (cy >= inner.y + inner.rows) break;
+        drawInlineMathLine(frame, inner.x, cy++, inner.columns, cl, frame.theme.muted, inner);
       }
     };
     const mouse = (key: Key, part: Part<Empty, Empty, FlowTuiProps>) => {
       const m = key.mouse;
       if (!m || m.action !== "press" || m.button !== "left") return false;
       const { props, rect } = part;
-      const iRect = imgRectFor(rect, Boolean(props.caption));
+      const innerCols = Math.max(12, rect.columns - 4);
+      const capRows = props.caption ? wrapInlineMathLine(String(props.caption), innerCols).length : 0;
+      const iRect = imgRectFor(rect, capRows);
       if (m.x < iRect.x || m.x >= iRect.x + iRect.columns || m.y < iRect.y || m.y >= iRect.y + iRect.rows) return false;
       const svgX = ((m.x - iRect.x + 0.5) / Math.max(1, iRect.columns)) * 920;
       const svgY = ((m.y - iRect.y + 0.5) / Math.max(1, iRect.rows)) * 310;
@@ -1500,6 +1568,7 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
           return true;
         }
         if (m.action === "drag" && b.dragStart) {
+          if (b.dragCurrent && b.dragCurrent.x === m.x && b.dragCurrent.y === m.y) return false;
           b.dragCurrent = { x: m.x, y: m.y };
           part.frame.redraw();
           return true;
@@ -1519,7 +1588,8 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
           b.onPickComplete(areaToDraft(box, b.hits, b.bodyRect));
           return true;
         }
-        return true;
+        // Do NOT return true on move/no-op events (tui calls frame.redraw() whenever mouse() returns true!)
+        return false;
       }
       if (b.mode === "element") {
         if (m.action === "move") {
@@ -1527,17 +1597,18 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
           if (hit && hit.key !== b.hoveredKey) {
             b.hoveredKey = hit.key;
             part.frame.redraw();
+            return true;
           }
-          return true;
+          return false;
         }
         if (m.action === "press" && m.button === "left") {
           const hit = hitTestPoint(b.hits, m.x, m.y) ?? b.hits.find((h) => h.key === b.hoveredKey) ?? null;
           if (hit) {
             b.onPickComplete(hitToDraft(hit, b.bodyRect));
+            return true;
           }
-          return true;
         }
-        return true;
+        return false;
       }
       return false;
     };
@@ -1715,22 +1786,34 @@ function estimateNodeRows(
   session?: ComponentRenderContext["session"],
 ): number {
   const np = (node.props || {}) as Record<string, unknown>;
-  if (typeof np.size === "number" && np.size > 0) return Math.round(np.size);
+  const explicitSize = typeof np.size === "number" && np.size > 0 ? Math.round(np.size) : 0;
   const innerCols = Math.max(20, cols - 4);
   switch (node.type) {
-    case "Header":
-      return 5;
+    case "Header": {
+      let h = 1; // divider rule
+      if (typeof np.kicker === "string" && np.kicker) h += wrapInlineMathLine(np.kicker, cols).length;
+      if (typeof np.title === "string" && np.title) h += wrapInlineMathLine(np.title, cols).length;
+      if (typeof np.subtitle === "string" && np.subtitle) h += wrapInlineMathLine(np.subtitle, cols).length;
+      const pills = Array.isArray(np.pills) ? (np.pills as Array<{ label?: string; value?: string }>) : [];
+      if (pills.length > 0) h += wrapPills(pills, cols).length;
+      return Math.max(4, explicitSize, h);
+    }
     case "Callout": {
-      const len = String(np.content ?? "").length;
-      return Math.max(3, Math.min(8, Math.ceil(len / Math.max(20, cols - 6)) + 2));
+      const txt = String(np.content ?? "");
+      let lines = 0;
+      for (const p of txt.split("\n")) {
+        lines += p.trim() === "" ? 1 : wrapInlineMathLine(p, innerCols).length;
+      }
+      return Math.max(3, explicitSize, Math.min(24, lines + 2));
     }
     case "Equation": {
       // Content sizes the container vertically (horizontally bounded by innerCols).
-      const vars = Array.isArray(np.vars) ? np.vars.length : 0;
+      const vars = Array.isArray(np.vars) ? (np.vars as Array<{ sym?: string; desc?: string }>) : [];
+      const varRows = vars.reduce((n, v) => n + wrapInlineMathLine(`  $${String(v.sym ?? "")}$ — ${String(v.desc ?? "")}`, innerCols, "    ").length, 0);
       const proseRows = typeof np.prose === "string" && np.prose ? wrapInlineMathLine(np.prose, innerCols).length : 0;
       const eqRows = measureEquationRows(String(np.latex ?? ""), innerCols);
-      const noteRows = typeof np.note === "string" && np.note ? 1 : 0;
-      return 2 + proseRows + eqRows + vars + noteRows;
+      const noteRows = typeof np.note === "string" && np.note ? wrapInlineMathLine(String(np.note), innerCols).length : 0;
+      return 2 + proseRows + eqRows + varRows + noteRows;
     }
     case "Figure":
     case "Plot":
@@ -1748,7 +1831,11 @@ function estimateNodeRows(
       const asp = svgAspect(np.svg, np.aspect ?? fallbackAsp);
       const imgRows = Math.max(3, Math.min(44, Math.round(effInnerCols / (asp * 2.0))));
       const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, effInnerCols).length : 0;
-      const legendRows = node.type === "Plot" && Array.isArray(np.series) && np.series.length > 1 ? 1 : 0;
+      let legendRows = 0;
+      if (node.type === "Plot" && Array.isArray(np.series) && np.series.length > 1) {
+        const totalW = (np.series as Array<{ name?: string }>).reduce((n, s) => n + String(s.name ?? "").length + 5, 0);
+        legendRows = totalW > effInnerCols ? 2 : 1;
+      }
       const capRows = (typeof np.caption === "string" && np.caption)
         ? wrapInlineMathLine(np.caption, effInnerCols).length
         : (node.type === "Plot" ? 1 : 0);
@@ -1763,20 +1850,42 @@ function estimateNodeRows(
     case "Details": {
       const stored = session?.getValue(`/__wwDet_${node.key}`);
       const open = stored !== undefined ? Boolean(stored) : Boolean(np.open);
-      return open ? 14 : 1;
+      return open ? 18 : 1;
     }
     case "Table": {
-      const rows = Array.isArray(np.rows) ? np.rows.length : 3;
-      return Math.max(5, Math.min(22, rows * 2 + 2));
+      const colsArr = Array.isArray(np.columns) ? np.columns : [];
+      const rowsArr = Array.isArray(np.rows) ? (np.rows as Array<{ cells?: string[] }>) : [];
+      const nCols = Math.max(1, colsArr.length);
+      const widths: number[] = [];
+      if (nCols === 2) {
+        const w0 = Math.max(16, Math.min(34, Math.floor(cols * 0.28)));
+        widths.push(w0, Math.max(12, cols - w0 - 2));
+      } else {
+        const each = Math.max(8, Math.floor((cols - (nCols - 1) * 2) / nCols));
+        for (let i = 0; i < nCols; i++) widths.push(each);
+      }
+      let total = 2; // header + rule
+      for (const r of rowsArr) {
+        const cells = Array.isArray(r.cells) ? r.cells : [];
+        const ml = Math.max(
+          1,
+          ...cells.map((cell, ci) =>
+            Math.min(8, wrapInlineMathLine(String(cell ?? "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), widths[ci] ?? 12).length),
+          ),
+        );
+        total += ml;
+      }
+      return Math.max(5, Math.min(48, total));
     }
     case "BarChart": {
+      if (explicitSize) return explicitSize;
       const bars = Array.isArray(np.bars) ? np.bars.length : 4;
       return Math.max(5, Math.min(14, bars + 4));
     }
     case "LineChart":
-      return 14;
+      return explicitSize || 14;
     case "Stat":
-      return 5;
+      return explicitSize || 5;
     case "Markdown": {
       const txt = String(np.content ?? "");
       let lines = 0;
@@ -1784,9 +1893,10 @@ function estimateNodeRows(
         if (l.trim() === "") lines += 1;
         else lines += wrapInlineMathLine(l, Math.max(24, cols)).length;
       }
-      return Math.max(2, Math.min(22, lines));
+      return Math.max(2, explicitSize, Math.min(48, lines));
     }
     case "Grid": {
+      if (explicitSize) return explicitSize;
       const nCols = Math.max(1, Math.min(node.children.length || 1, Number(np.columns) || 2));
       const nRows = Math.max(1, Math.ceil(node.children.length / nCols));
       const colW = Math.max(20, Math.floor((cols - Math.max(0, nCols - 1)) / nCols));
@@ -1870,7 +1980,10 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
       const hasPinnedHeader = rootNode.children[0]?.type === "Header";
       let yCur = bodyRect.y;
       if (hasPinnedHeader) {
-        const hh = Math.min(5, bodyRect.rows);
+        const hh = Math.min(
+          estimateRows(rootNode.children[0], bodyRect.columns),
+          Math.max(4, Math.floor(bodyRect.rows * 0.35)),
+        );
         trackingRender(rootNode.children[0], { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: hh });
         yCur += hh;
       }
@@ -2241,8 +2354,9 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
           session.setValue("/__wwCommentDetailOpen", false);
           session.setValue("/__wwCommentsOpen", false);
           part.frame.redraw();
+          return true;
         }
-        return true;
+        return false;
       }
 
       const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
@@ -2291,7 +2405,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
         }
         return true;
       }
-      return true;
+      return false;
     };
 
     const keys = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) => {
