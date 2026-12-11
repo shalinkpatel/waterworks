@@ -345,13 +345,27 @@ export function renderPlotSvg(props: PlotProps): string {
     if (rl.axis === "x") {
       const px = sx(rl.value);
       out.push(`<line x1="${px.toFixed(1)}" y1="${T}" x2="${px.toFixed(1)}" y2="${B}" stroke="${col}" stroke-width="1.4"${dash}/>`);
-      if (rl.label) out.push(`<text x="${(px - 6).toFixed(1)}" y="${T + 14}" text-anchor="end" font-size="10.5" font-weight="600" fill="${col}">${esc(rl.label)}</text>`);
+      if (rl.label) out.push(`<text x="${(px - 6).toFixed(1)}" y="${B - 8}" text-anchor="end" font-size="11" font-weight="600" fill="${col}">${esc(rl.label)}</text>`);
     } else {
       const py = sy(rl.value, "left");
       out.push(`<line x1="${L}" y1="${py.toFixed(1)}" x2="${R}" y2="${py.toFixed(1)}" stroke="${col}" stroke-width="1.2"${dash}/>`);
-      if (rl.label) out.push(`<text x="${(R - 6).toFixed(1)}" y="${(py - 5).toFixed(1)}" text-anchor="end" font-size="10" fill="${col}">${esc(rl.label)}</text>`);
+      if (rl.label) out.push(`<text x="${(R - 6).toFixed(1)}" y="${(py - 5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${col}">${esc(rl.label)}</text>`);
     }
   }
+
+  // Precompute collision-free inline point labels for TUI SVG (matching Web!)
+  const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
+  for (const s of props.series) {
+    const kind = s.kind ?? "line+points";
+    if (kind === "bar" || kind === "line") continue;
+    const ax = s.axis ?? "left";
+    s.points.forEach((p, pi) => {
+      if (p.label) labelItems.push({ key: `${s.id}:${pi}`, cx: sx(p.x), cy: sy(p.y, ax), text: p.label });
+    });
+  }
+  const placedIdx = placePlotLabels(labelItems, { L, R, T, B });
+  const placedLabels = new Map<string, PlacedLabel>();
+  placedIdx.forEach((pl, i) => placedLabels.set(labelItems[i].key, pl));
 
   // Series
   const nBars = Math.max(1, barSeriesIds.length);
@@ -387,13 +401,14 @@ export function renderPlotSvg(props: PlotProps): string {
         out.push(`<path d="${d}" fill="none" stroke="${col}" stroke-width="2.2"${dash}/>`);
       }
       if (kind !== "line") {
-        for (const p of s.points) {
-          const cx = sx(p.x), cy = sy(p.y, ax), rad = p.r ?? (kind === "scatter" ? 5.5 : 3.8);
+        s.points.forEach((p, pi) => {
+          const cx = sx(p.x), cy = sy(p.y, ax), rad = p.r ?? (kind === "scatter" ? 5.5 : 4.0);
           out.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad}" fill="${col}" stroke="var(--dot-ring)" stroke-width="1.4"/>`);
-          if (p.label) {
-            out.push(`<text x="${(cx + 7).toFixed(1)}" y="${(cy - 6).toFixed(1)}" font-size="9.5" font-weight="600" fill="var(--svg-sub)">${esc(p.label)}</text>`);
+          const pl = placedLabels.get(`${s.id}:${pi}`);
+          if (pl) {
+            out.push(`<text x="${pl.x.toFixed(1)}" y="${pl.y.toFixed(1)}" text-anchor="${pl.anchor}" font-size="11" font-weight="600" fill="var(--svg-sub)">${esc(pl.text)}</text>`);
           }
-        }
+        });
       }
     }
   });
@@ -409,13 +424,19 @@ export function renderPlotSvg(props: PlotProps): string {
     out.push(`<text x="${W - 14}" y="${((T + B) / 2).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--amber)" transform="rotate(90 ${W - 14} ${((T + B) / 2).toFixed(1)})">${esc(props.yRightLabel)}</text>`);
   }
 
-  // Bottom legend strip for TUI
+  // Wrapped legend strip for TUI (never clips right edge)
   let lx = L;
+  let ly = H + 8;
   props.series.forEach((s, si) => {
     const col = seriesColor(s, si, true);
-    out.push(`<rect x="${lx}" y="${H + 8}" width="10" height="10" rx="2" fill="${col}"/>`);
-    out.push(`<text x="${lx + 15}" y="${H + 17}" font-size="10.5" fill="var(--svg-sub)">${esc(s.name)}</text>`);
-    lx += 28 + s.name.length * 6.5;
+    const itemW = 24 + s.name.length * 6.8;
+    if (lx > L && lx + itemW > R) {
+      lx = L;
+      ly += 16;
+    }
+    out.push(`<rect x="${lx}" y="${ly}" width="10" height="10" rx="2" fill="${col}"/>`);
+    out.push(`<text x="${lx + 14}" y="${ly + 9}" font-size="11" fill="var(--svg-sub)">${esc(s.name)}</text>`);
+    lx += itemW;
   });
 
   out.push("</svg>");

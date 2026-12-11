@@ -991,7 +991,7 @@ export const webRegistry: ComponentRegistry = {
                 return (
                   <g key={`rl${i}`}>
                     <line x1={px} y1={T} x2={px} y2={B} stroke={col} strokeWidth={1.4} strokeDasharray={dash} />
-                    {rl.label ? <text x={px - 6} y={T + 14} textAnchor="end" fontSize={10.5} fontWeight={600} fill={col}>{rl.label}</text> : null}
+                    {rl.label ? <text x={px - 6} y={B - 8} textAnchor="end" fontSize={11} fontWeight={600} fill={col}>{rl.label}</text> : null}
                   </g>
                 );
               }
