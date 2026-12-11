@@ -25,6 +25,8 @@ import {
   type ComponentRenderContext,
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
+import { buildHyperedgeGadget, renderFlowGraphSvg, type FlowGraphProps } from "../flow";
+import { renderPlotSvg, type PlotProps } from "../plot";
 import { renderMathImage, renderSvgImage } from "./math";
 
 export const wwTuiTheme: Theme = {
@@ -488,6 +490,71 @@ const Details = (ctx: ComponentRenderContext) => {
   }
 };
 
+const Plot = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as unknown as PlotProps;
+  const svg = renderPlotSvg(props);
+  Figure({
+    ...ctx,
+    node: {
+      ...ctx.node,
+      props: {
+        title: props.title,
+        subtitle: props.subtitle,
+        tag: props.tag,
+        tagTone: props.tagTone,
+        caption: props.caption,
+        svg,
+        aspect: 920 / 358,
+      },
+    },
+  });
+};
+
+const Slider = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const label = String(props.label ?? "Slider");
+  const min = Number(props.min ?? 0);
+  const max = Number(props.max ?? 100);
+  const val = Number(props.value ?? min);
+  const ratio = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0;
+  const sign = props.showSign && val > 0 ? "+" : "";
+  const unit = props.unit ? String(props.unit) : "";
+  const valTxt = `${sign}${val}${unit}`;
+  const barW = Math.max(6, Math.min(20, ctx.rect.columns - label.length - valTxt.length - 5));
+  const filled = Math.round(ratio * barW);
+  const line = `${label}: [${"█".repeat(filled)}${"░".repeat(barW - filled)}] ${valTxt}`;
+  text(ctx.frame, ctx.rect.x, ctx.rect.y, line, ctx.frame.theme.muted, ctx.rect);
+};
+
+const FlowGraph = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const he = props.hyperedge as { w_e: number; l1: number; l2: number } | undefined;
+  const built = he ? buildHyperedgeGadget(Number(he.w_e), Number(he.l1), Number(he.l2)) : {
+    nodes: (props.nodes as FlowGraphProps["nodes"]) || [],
+    edges: (props.edges as FlowGraphProps["edges"]) || [],
+  };
+  const svg = renderFlowGraphSvg({
+    ...(props as unknown as FlowGraphProps),
+    nodes: built.nodes,
+    edges: built.edges,
+  });
+  Figure({
+    ...ctx,
+    node: {
+      ...ctx.node,
+      props: {
+        title: props.title,
+        subtitle: props.subtitle,
+        tag: props.tag,
+        tagTone: props.tagTone,
+        caption: props.caption,
+        svg,
+        aspect: 920 / 310,
+      },
+    },
+  });
+};
+
 const Stat = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
   const title = typeof props.title === "string" ? props.title : undefined;
@@ -890,10 +957,14 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
         const vars = Array.isArray(np.vars) ? np.vars.length : 0;
         return Math.min(16, 6 + vars + (np.prose ? 1 : 0) + (np.note ? 1 : 0));
       }
-      case "Figure": {
-        const asp = typeof np.aspect === "number" && np.aspect > 0 ? np.aspect : 2.2;
+      case "Figure":
+      case "Plot":
+      case "FlowGraph": {
+        const asp = typeof np.aspect === "number" && np.aspect > 0 ? np.aspect : 2.4;
         return Math.max(8, Math.min(24, Math.round(cols / (asp * 2.0)) + 4));
       }
+      case "Slider":
+        return 1;
       case "Details":
         return np.open ? 12 : 1;
       case "Table": {
@@ -1025,6 +1096,9 @@ export const wwTuiComponents: ComponentRegistry = {
   Equation,
   Figure,
   Details,
+  Plot,
+  Slider,
+  FlowGraph,
   Stat,
   BarChart,
   LineChart,

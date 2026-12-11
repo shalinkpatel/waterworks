@@ -6,11 +6,11 @@ import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./cat
 import { renderMathImage, renderSvgImage } from "./tui/math";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
-test("catalog registers all 16 standard TUI components plus 9 custom exploration components", () => {
+test("catalog registers all 16 standard TUI components plus 12 custom exploration components", () => {
   const names = Object.keys(componentDefinitions);
-  assert.equal(names.length, 25);
+  assert.equal(names.length, 28);
   for (const required of [
-    "Header", "Grid", "Callout", "Equation", "Figure", "Details",
+    "Header", "Grid", "Callout", "Equation", "Figure", "Details", "Plot", "Slider", "FlowGraph",
     "Stack", "Text", "Markdown", "Listbox", "Table", "Dialog", "Input", "Textarea",
     "CheckboxGroup", "Tabs", "ScrollArea", "Button", "Meter", "Sparkline", "Chart", "Canvas",
     "Stat", "BarChart", "LineChart",

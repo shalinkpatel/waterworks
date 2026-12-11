@@ -1,0 +1,375 @@
+// Shared data-chart geometry & SVG renderer for the interactive `Plot` component
+// (used by Web React for clickable legends + hover tooltips, and by TUI via resvg).
+
+export interface PlotPoint {
+  x: number | string;
+  y: number;
+  yMin?: number;
+  yMax?: number;
+  label?: string;
+  tooltip?: string;
+  r?: number;
+}
+
+export interface PlotSeries {
+  id: string;
+  name: string;
+  kind?: "line" | "scatter" | "line+points" | "bar";
+  color?: string;
+  dashed?: boolean;
+  axis?: "left" | "right";
+  points: PlotPoint[];
+}
+
+export interface PlotRefLine {
+  axis: "x" | "y";
+  value: number;
+  label?: string;
+  color?: string;
+  dashed?: boolean;
+}
+
+export interface PlotProps {
+  title?: string;
+  subtitle?: string;
+  tag?: string;
+  tagTone?: "accent" | "amber" | "muted";
+  xScale?: "linear" | "log10" | "log2" | "category";
+  xLabel?: string;
+  yLabel?: string;
+  yRightLabel?: string;
+  xSuffix?: string;
+  ySuffix?: string;
+  yRightSuffix?: string;
+  xMin?: number;
+  xMax?: number;
+  yMin?: number;
+  yMax?: number;
+  yRightMin?: number;
+  yRightMax?: number;
+  quadrant?: { x0: number; y0: number; label?: string };
+  refLines?: PlotRefLine[];
+  series: PlotSeries[];
+  caption?: string;
+  size?: number;
+}
+
+export const PLOT_PALETTE = [
+  "#0f766e", // teal
+  "#2563eb", // blue
+  "#d97706", // amber
+  "#7c3aed", // violet
+  "#dc2626", // red
+  "#64748b", // slate
+  "#0891b2", // cyan
+];
+
+export const PLOT_PALETTE_DARK = [
+  "#2dd4bf",
+  "#60a5fa",
+  "#fbbf24",
+  "#a78bfa",
+  "#f87171",
+  "#94a3b8",
+  "#22d3ee",
+];
+
+export function seriesColor(s: PlotSeries, idx: number, dark = false): string {
+  if (s.color) return s.color;
+  const pal = dark ? PLOT_PALETTE_DARK : PLOT_PALETTE;
+  return pal[idx % pal.length];
+}
+
+export function fmtTick(v: number, scale?: string, suffix = ""): string {
+  if (scale === "log10") {
+    const raw = Math.pow(10, v);
+    if (raw >= 1000) return `${(raw / 1000).toFixed(raw >= 10000 ? 0 : 1).replace(/\.0$/, "")}k${suffix}`;
+    if (raw >= 1) return `${Math.round(raw)}${suffix}`;
+    return `${raw.toFixed(1)}${suffix}`;
+  }
+  if (scale === "log2") {
+    return `${Math.round(Math.pow(2, v))}${suffix}`;
+  }
+  const abs = Math.abs(v);
+  let s: string;
+  if (abs >= 1000) s = `${(v / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  else if (abs >= 10) s = v.toFixed(1).replace(/\.0$/, "");
+  else if (abs >= 1) s = v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  else s = v.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+  return `${s}${suffix}`;
+}
+
+export interface ComputedPlot {
+  W: number;
+  H: number;
+  L: number;
+  R: number;
+  T: number;
+  B: number;
+  hasRight: boolean;
+  categories: string[];
+  xScale: "linear" | "log10" | "log2" | "category";
+  tx: (x: number | string) => number;
+  sx: (x: number | string) => number;
+  sy: (y: number, axis?: "left" | "right") => number;
+  xTicks: Array<{ pos: number; label: string }>;
+  yTicks: Array<{ pos: number; label: string }>;
+  yRightTicks: Array<{ pos: number; label: string }>;
+  barSeriesIds: string[];
+}
+
+export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> = new Set()): ComputedPlot {
+  const W = 920;
+  const H = 330;
+  const xScale = props.xScale ?? "linear";
+  const allSeries = props.series || [];
+  const vis = allSeries.filter((s) => !hidden.has(s.id));
+  const active = vis.length > 0 ? vis : allSeries;
+  const hasRight = active.some((s) => s.axis === "right");
+  const L = 66;
+  const R = hasRight ? W - 64 : W - 26;
+  const T = 20;
+  const B = H - 52;
+
+  // Collect categories if categorical
+  const categories: string[] = [];
+  if (xScale === "category") {
+    for (const s of allSeries) {
+      for (const p of s.points) {
+        const k = String(p.x);
+        if (!categories.includes(k)) categories.push(k);
+      }
+    }
+  }
+
+  const tx = (x: number | string): number => {
+    if (xScale === "category") return Math.max(0, categories.indexOf(String(x)));
+    const n = Number(x);
+    if (xScale === "log10") return Math.log10(Math.max(1e-6, n));
+    if (xScale === "log2") return Math.log2(Math.max(1e-6, n));
+    return n;
+  };
+
+  // X range
+  let xLo = 0;
+  let xHi = Math.max(1, categories.length - 1);
+  if (xScale !== "category") {
+    const xs: number[] = [];
+    for (const s of active) for (const p of s.points) xs.push(tx(p.x));
+    for (const rl of props.refLines || []) if (rl.axis === "x") xs.push(tx(rl.value));
+    if (props.quadrant) xs.push(tx(props.quadrant.x0));
+    xLo = props.xMin !== undefined ? tx(props.xMin) : xs.length ? Math.min(...xs) : 0;
+    xHi = props.xMax !== undefined ? tx(props.xMax) : xs.length ? Math.max(...xs) : 1;
+    if (xHi <= xLo) {
+      xLo -= 0.5;
+      xHi += 0.5;
+    } else {
+      const pad = (xHi - xLo) * 0.05;
+      if (props.xMin === undefined) xLo -= pad;
+      if (props.xMax === undefined) xHi += pad;
+    }
+  }
+
+  const sx = (x: number | string): number => {
+    if (xScale === "category") {
+      const n = Math.max(1, categories.length);
+      const i = tx(x);
+      return L + ((i + 0.5) / n) * (R - L);
+    }
+    return L + ((tx(x) - xLo) / (xHi - xLo)) * (R - L);
+  };
+
+  // Y left & right ranges
+  const calcY = (axis: "left" | "right", fixedMin?: number, fixedMax?: number) => {
+    const ys: number[] = [];
+    let hasBar = false;
+    for (const s of active) {
+      if ((s.axis ?? "left") !== axis) continue;
+      if (s.kind === "bar") hasBar = true;
+      for (const p of s.points) {
+        ys.push(p.y);
+        if (p.yMin !== undefined) ys.push(p.yMin);
+        if (p.yMax !== undefined) ys.push(p.yMax);
+      }
+    }
+    if (axis === "left") {
+      for (const rl of props.refLines || []) if (rl.axis === "y") ys.push(rl.value);
+      if (props.quadrant) ys.push(props.quadrant.y0);
+    }
+    let lo = fixedMin !== undefined ? fixedMin : ys.length ? Math.min(...ys) : 0;
+    let hi = fixedMax !== undefined ? fixedMax : ys.length ? Math.max(...ys) : 1;
+    if (hasBar && fixedMin === undefined) lo = Math.min(0, lo);
+    if (hi <= lo) {
+      lo -= 0.5;
+      hi += 0.5;
+    } else {
+      const pad = (hi - lo) * 0.09;
+      if (fixedMin === undefined && !hasBar) lo -= pad * 0.6;
+      if (fixedMax === undefined) hi += pad;
+    }
+    return [lo, hi] as const;
+  };
+
+  const [yLo, yHi] = calcY("left", props.yMin, props.yMax);
+  const [yrLo, yrHi] = hasRight ? calcY("right", props.yRightMin, props.yRightMax) : [0, 1];
+
+  const sy = (y: number, axis: "left" | "right" = "left"): number => {
+    const [lo, hi] = axis === "right" ? [yrLo, yrHi] : [yLo, yHi];
+    return B - ((y - lo) / (hi - lo)) * (B - T);
+  };
+
+  // X ticks
+  const xTicks: Array<{ pos: number; label: string }> = [];
+  if (xScale === "category") {
+    for (const c of categories) xTicks.push({ pos: sx(c), label: c });
+  } else if (xScale === "log10") {
+    for (let e = Math.ceil(xLo); e <= Math.floor(xHi); e++) {
+      xTicks.push({ pos: L + ((e - xLo) / (xHi - xLo)) * (R - L), label: fmtTick(e, "log10", props.xSuffix ?? "") });
+    }
+  } else if (xScale === "log2") {
+    for (let e = Math.ceil(xLo); e <= Math.floor(xHi); e++) {
+      xTicks.push({ pos: L + ((e - xLo) / (xHi - xLo)) * (R - L), label: fmtTick(e, "log2", props.xSuffix ?? "") });
+    }
+  } else {
+    for (let i = 0; i <= 5; i++) {
+      const v = xLo + (i / 5) * (xHi - xLo);
+      xTicks.push({ pos: L + (i / 5) * (R - L), label: fmtTick(v, "linear", props.xSuffix ?? "") });
+    }
+  }
+
+  const yTicks: Array<{ pos: number; label: string }> = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = yLo + (i / 4) * (yHi - yLo);
+    yTicks.push({ pos: sy(v, "left"), label: fmtTick(v, "linear", props.ySuffix ?? "") });
+  }
+
+  const yRightTicks: Array<{ pos: number; label: string }> = [];
+  if (hasRight) {
+    for (let i = 0; i <= 4; i++) {
+      const v = yrLo + (i / 4) * (yrHi - yrLo);
+      yRightTicks.push({ pos: sy(v, "right"), label: fmtTick(v, "linear", props.yRightSuffix ?? "") });
+    }
+  }
+
+  const barSeriesIds = active.filter((s) => s.kind === "bar").map((s) => s.id);
+  return { W, H, L, R, T, B, hasRight, categories, xScale, tx, sx, sy, xTicks, yTicks, yRightTicks, barSeriesIds };
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Pure SVG string renderer for TUI Kitty-graphics rasterization (transparent background). */
+export function renderPlotSvg(props: PlotProps): string {
+  const lay = computePlotLayout(props);
+  const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
+  const out: string[] = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H + 28}" font-family="DejaVu Sans, sans-serif">`);
+
+  // Optional shaded quadrant
+  if (props.quadrant) {
+    const qx = Math.max(L, Math.min(R, sx(props.quadrant.x0)));
+    const qy = Math.max(T, Math.min(B, sy(props.quadrant.y0, "left")));
+    out.push(`<rect x="${qx.toFixed(1)}" y="${T}" width="${(R - qx).toFixed(1)}" height="${(qy - T).toFixed(1)}" fill="var(--teal)" fill-opacity="0.08"/>`);
+    if (props.quadrant.label) {
+      out.push(`<text x="${(R - 8).toFixed(1)}" y="${T + 15}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--teal)">${esc(props.quadrant.label)}</text>`);
+    }
+  }
+
+  // Grid & axes
+  for (const tk of lay.yTicks) {
+    out.push(`<line x1="${L}" y1="${tk.pos.toFixed(1)}" x2="${R}" y2="${tk.pos.toFixed(1)}" stroke="var(--svg-grid)" stroke-width="1"/>`);
+    out.push(`<text x="${L - 8}" y="${(tk.pos + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--svg-muted)">${esc(tk.label)}</text>`);
+  }
+  for (const tk of lay.xTicks) {
+    out.push(`<line x1="${tk.pos.toFixed(1)}" y1="${T}" x2="${tk.pos.toFixed(1)}" y2="${B}" stroke="var(--svg-grid)" stroke-width="0.8"/>`);
+    out.push(`<text x="${tk.pos.toFixed(1)}" y="${B + 16}" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">${esc(tk.label)}</text>`);
+  }
+  for (const tk of lay.yRightTicks) {
+    out.push(`<text x="${R + 8}" y="${(tk.pos + 3.5).toFixed(1)}" text-anchor="start" font-size="10.5" fill="var(--amber)">${esc(tk.label)}</text>`);
+  }
+  out.push(`<line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="var(--svg-axis)" stroke-width="1.2"/>`);
+  out.push(`<line x1="${L}" y1="${T}" x2="${L}" y2="${B}" stroke="var(--svg-axis)" stroke-width="1.2"/>`);
+
+  // Reference lines
+  for (const rl of props.refLines || []) {
+    const col = rl.color || "var(--amber)";
+    const dash = rl.dashed !== false ? ' stroke-dasharray="5,4"' : "";
+    if (rl.axis === "x") {
+      const px = sx(rl.value);
+      out.push(`<line x1="${px.toFixed(1)}" y1="${T}" x2="${px.toFixed(1)}" y2="${B}" stroke="${col}" stroke-width="1.4"${dash}/>`);
+      if (rl.label) out.push(`<text x="${(px - 6).toFixed(1)}" y="${T + 14}" text-anchor="end" font-size="10.5" font-weight="600" fill="${col}">${esc(rl.label)}</text>`);
+    } else {
+      const py = sy(rl.value, "left");
+      out.push(`<line x1="${L}" y1="${py.toFixed(1)}" x2="${R}" y2="${py.toFixed(1)}" stroke="${col}" stroke-width="1.2"${dash}/>`);
+      if (rl.label) out.push(`<text x="${(R - 6).toFixed(1)}" y="${(py - 5).toFixed(1)}" text-anchor="end" font-size="10" fill="${col}">${esc(rl.label)}</text>`);
+    }
+  }
+
+  // Series
+  const nBars = Math.max(1, barSeriesIds.length);
+  const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
+  const barW = Math.min(44, (catStep * 0.68) / nBars);
+  const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
+
+  props.series.forEach((s, si) => {
+    const col = seriesColor(s, si, true);
+    const kind = s.kind ?? "line+points";
+    const ax = s.axis ?? "left";
+    if (kind === "bar") {
+      const bi = barSeriesIds.indexOf(s.id);
+      const off = (bi - (nBars - 1) / 2) * (barW + 3);
+      for (const p of s.points) {
+        const cx = sx(p.x) + off;
+        const py = sy(p.y, ax);
+        const top = Math.min(py, zeroY);
+        const bh = Math.max(1, Math.abs(zeroY - py));
+        out.push(`<rect x="${(cx - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${col}" fill-opacity="0.82"/>`);
+        if (p.yMin !== undefined && p.yMax !== undefined) {
+          const y1 = sy(p.yMax, ax), y2 = sy(p.yMin, ax);
+          out.push(`<line x1="${cx.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--svg-ink)" stroke-width="1.6"/>`);
+          out.push(`<line x1="${(cx - 5).toFixed(1)}" y1="${y1.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${y1.toFixed(1)}" stroke="var(--svg-ink)" stroke-width="1.6"/>`);
+          out.push(`<line x1="${(cx - 5).toFixed(1)}" y1="${y2.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--svg-ink)" stroke-width="1.6"/>`);
+        }
+      }
+    } else {
+      if (kind !== "scatter" && s.points.length >= 2) {
+        const d = s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)},${sy(p.y, ax).toFixed(1)}`).join(" ");
+        const dash = s.dashed ? ' stroke-dasharray="6,4"' : "";
+        out.push(`<path d="${d}" fill="none" stroke="${col}" stroke-width="2.2"${dash}/>`);
+      }
+      if (kind !== "line") {
+        for (const p of s.points) {
+          const cx = sx(p.x), cy = sy(p.y, ax), rad = p.r ?? (kind === "scatter" ? 5.5 : 3.8);
+          out.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad}" fill="${col}" stroke="var(--dot-ring)" stroke-width="1.4"/>`);
+          if (p.label) {
+            out.push(`<text x="${(cx + 7).toFixed(1)}" y="${(cy - 6).toFixed(1)}" font-size="9.5" font-weight="600" fill="var(--svg-sub)">${esc(p.label)}</text>`);
+          }
+        }
+      }
+    }
+  });
+
+  // Axis labels
+  if (props.xLabel) {
+    out.push(`<text x="${((L + R) / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--svg-sub)">${esc(props.xLabel)}</text>`);
+  }
+  if (props.yLabel) {
+    out.push(`<text x="16" y="${((T + B) / 2).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--svg-sub)" transform="rotate(-90 16 ${((T + B) / 2).toFixed(1)})">${esc(props.yLabel)}</text>`);
+  }
+  if (props.yRightLabel && lay.hasRight) {
+    out.push(`<text x="${W - 14}" y="${((T + B) / 2).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--amber)" transform="rotate(90 ${W - 14} ${((T + B) / 2).toFixed(1)})">${esc(props.yRightLabel)}</text>`);
+  }
+
+  // Bottom legend strip for TUI
+  let lx = L;
+  props.series.forEach((s, si) => {
+    const col = seriesColor(s, si, true);
+    out.push(`<rect x="${lx}" y="${H + 8}" width="10" height="10" rx="2" fill="${col}"/>`);
+    out.push(`<text x="${lx + 15}" y="${H + 17}" font-size="10.5" fill="var(--svg-sub)">${esc(s.name)}</text>`);
+    lx += 28 + s.name.length * 6.5;
+  });
+
+  out.push("</svg>");
+  return out.join("");
+}
