@@ -496,4 +496,25 @@ test("TUI theme auto-detection (OSC 11) and light/dark palettes switch math, foo
   setTuiThemeMode("dark");
   const darkSvg = renderSvgImage(svgSrc, { maxWidthPx: 320 });
   assert.ok(lightSvg && darkSvg && lightSvg.image.id !== darkSvg.image.id, "light and dark SVG rasters must be cached separately");
+
+  // Composer popup Textarea submits on Enter
+  let sent = "";
+  const compSpec = wrapWithChrome(null, { title: "T", status: "live", draftLabel: "Area" });
+  compSpec.state = { ...(compSpec.state || {}), __wwComposerOpen: true };
+  const compTui = createTestTui({
+    spec: compSpec,
+    components: wwTuiComponents,
+    columns: 90,
+    rows: 20,
+    actions: {
+      wwSendComment: (_p, ctx) => {
+        sent = String(ctx.state.__wwCommentText || "");
+      },
+    },
+  });
+  compTui.settle();
+  compTui.type("fix spacing");
+  compTui.press("enter");
+  compTui.settle();
+  assert.equal(sent, "fix spacing", "pressing Enter in Composer Textarea must trigger wwSendComment");
 });
