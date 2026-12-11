@@ -1038,10 +1038,16 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
   },
 });
 
+function resolvePlotWidthPct(cols: number, explicitPct: unknown): number {
+  if (typeof explicitPct === "number") return Math.max(15, Math.min(100, explicitPct));
+  // Add balanced horizontal margin (10% each side) on wide full-span TUI plots; keep 2-col grid plots full-column.
+  return cols >= 110 ? 80 : 100;
+}
+
 const Plot = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as unknown as PlotProps;
   const raw = ctx.node.props as Record<string, unknown>;
-  const pct = typeof raw.maxWidthPct === "number" ? Math.max(15, Math.min(100, raw.maxWidthPct)) : 100;
+  const pct = resolvePlotWidthPct(ctx.rect.columns, raw.maxWidthPct);
   const cardRect = pct < 100
     ? (() => {
         const w = Math.max(36, Math.floor((ctx.rect.columns * pct) / 100));
@@ -1716,7 +1722,11 @@ function estimateNodeRows(
     case "Plot":
     case "FlowGraph": {
       // Content aspect ratio sizes the container vertically given horizontal innerCols!
-      const pct = typeof np.maxWidthPct === "number" ? Math.max(15, Math.min(100, np.maxWidthPct)) : 100;
+      const pct = node.type === "Plot"
+        ? resolvePlotWidthPct(cols, np.maxWidthPct)
+        : typeof np.maxWidthPct === "number"
+          ? Math.max(15, Math.min(100, np.maxWidthPct))
+          : 100;
       const effInnerCols = Math.max(20, Math.floor((cols * pct) / 100) - 4);
       const fallbackAsp = node.type === "FlowGraph" ? 920 / 310 : node.type === "Plot"
         ? (typeof np.width === "number" && typeof np.height === "number" ? np.width / (np.height + 28) : 920 / 368)
