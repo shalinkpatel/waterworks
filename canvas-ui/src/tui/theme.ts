@@ -355,13 +355,15 @@ export function parseOsc11Luminance(reply: string): number | null {
   return 0.299 * norm(m[1]) + 0.587 * norm(m[2]) + 0.114 * norm(m[3]);
 }
 
-function queryOsc11(timeoutMs = 80): Promise<TuiThemeMode | null> {
+function queryOsc11(timeoutMs = 450): Promise<TuiThemeMode | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return Promise.resolve(null);
   return new Promise((resolve) => {
     let buf = "";
     const wasRaw = process.stdin.isRaw;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (result: TuiThemeMode | null) => {
       clearTimeout(timer);
+      if (retryTimer) clearTimeout(retryTimer);
       process.stdin.off("data", onData);
       try {
         if (!wasRaw) process.stdin.setRawMode(false);
@@ -380,6 +382,12 @@ function queryOsc11(timeoutMs = 80): Promise<TuiThemeMode | null> {
       process.stdin.resume();
       process.stdin.on("data", onData);
       process.stdout.write("\x1b]11;?\x07");
+      // Remote/unfocused split panes (e.g. rex split) may attach after t=0; re-probe once.
+      retryTimer = setTimeout(() => {
+        try {
+          process.stdout.write("\x1b]11;?\x07");
+        } catch {}
+      }, Math.min(180, Math.floor(timeoutMs / 2)));
     } catch {
       finish(null);
     }
