@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { createImage, type Image } from "tui";
+import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
 
 const requireEngine = createRequire(import.meta.url);
 
@@ -43,12 +43,13 @@ function getResvg(): typeof import("@resvg/resvg-js") {
 
 export interface MathRaster {
   image: Image;
+  png: Uint8Array;
   widthEx: number;
   heightEx: number;
 }
 
 const imageCache = new Map<string, MathRaster | null>();
-const MAX_CACHE = 128;
+const MAX_CACHE = 512;
 
 function cacheSet(key: string, value: MathRaster | null): void {
   if (imageCache.size >= MAX_CACHE && !imageCache.has(key)) {
@@ -142,8 +143,10 @@ export function renderMathImage(
     });
     const rendered = resvg.render();
     const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+    const png = new Uint8Array(rendered.asPng());
     const raster: MathRaster = {
       image: createImage(pixels, rendered.width, rendered.height),
+      png,
       widthEx,
       heightEx,
     };
@@ -157,13 +160,14 @@ export function renderMathImage(
 
 export interface SvgRaster {
   image: Image;
+  png: Uint8Array;
   widthPx: number;
   heightPx: number;
   aspect: number;
 }
 
 const svgCache = new Map<string, SvgRaster | null>();
-const MAX_SVG_CACHE = 64;
+const MAX_SVG_CACHE = 128;
 
 const TUI_SVG_VARS: Record<string, string> = {
   "--bg": "none",
@@ -262,8 +266,10 @@ export function renderSvgImage(
     });
     const rendered = resvg.render();
     const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+    const png = new Uint8Array(rendered.asPng());
     const raster: SvgRaster = {
       image: createImage(pixels, rendered.width, rendered.height),
+      png,
       widthPx: rendered.width,
       heightPx: rendered.height,
       aspect: rendered.width / Math.max(1, rendered.height),
@@ -278,4 +284,27 @@ export function renderSvgImage(
     if (svgCache.size < MAX_SVG_CACHE) svgCache.set(key, null);
     return null;
   }
+}
+
+const KITTY_CHUNK = 4096;
+
+/**
+ * Transmits an image once using Kitty Graphics PNG (`f=100`, ~300x smaller than raw `f=32` RGBA),
+ * then delegates placement & non-Kitty half-block fallback to `tui.drawImage`.
+ */
+export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Uint8Array): void {
+  const img = image as Image & { id: number; sent: boolean };
+  const f = frame as Frame & { graphics?: boolean; graphicsOut?: string[] };
+  if (f.graphics && f.graphicsOut && !img.sent && png && png.length > 0) {
+    const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
+    let out = "";
+    for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
+      const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
+      const keys = at === 0 ? `a=t,f=100,i=${img.id},q=2,m=${more}` : `m=${more}`;
+      out += `\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`;
+    }
+    f.graphicsOut.push(out);
+    img.sent = true;
+  }
+  drawImage(frame, rect, image);
 }

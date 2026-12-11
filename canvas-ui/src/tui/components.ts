@@ -27,7 +27,7 @@ import {
 import { formatNumber } from "../catalog";
 import { buildHyperedgeGadget, renderFlowGraphSvg, type FlowGraphProps } from "../flow";
 import { renderPlotSvg, type PlotProps } from "../plot";
-import { renderMathImage, renderSvgImage } from "./math";
+import { drawCachedImage, renderMathImage, renderSvgImage } from "./math";
 
 export const wwTuiTheme: Theme = {
   ...defaultTheme,
@@ -452,7 +452,7 @@ function drawInlineMathLine(
     });
     if (raster) {
       const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
-      drawImage(frame, { x: col, y, columns: cols, rows: 1 }, raster.image);
+      drawCachedImage(frame, { x: col, y, columns: cols, rows: 1 }, raster.image, raster.png);
       col += cols;
     } else {
       const fb = latexToUnicode(tok);
@@ -583,7 +583,7 @@ const Equation = (ctx: ComponentRenderContext) => {
     const imgRows = Math.max(1, Math.round(naturalRows * scale));
     const imgCols = Math.min(inner.columns, Math.max(4, Math.round(naturalCols * scale)));
     const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
-    drawImage(ctx.frame, { x: xOff, y: row, columns: imgCols, rows: imgRows }, raster.image);
+    drawCachedImage(ctx.frame, { x: xOff, y: row, columns: imgCols, rows: imgRows }, raster.image, raster.png);
     row += imgRows;
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, latex, { ...ctx.frame.theme.primary, bold: true }, inner);
@@ -613,13 +613,13 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
   const hasCap = typeof props.caption === "string" && Boolean(props.caption);
   const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
-  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(3400, inner.columns * 28) });
+  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(2600, inner.columns * 24) });
   if (raster && availRows >= 1) {
     // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
     const imgRows = Math.min(availRows, desiredRows);
     const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
-    drawImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image);
+    drawCachedImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image, raster.png);
     row += imgRows;
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, "[SVG figure]", ctx.frame.theme.muted, inner);
