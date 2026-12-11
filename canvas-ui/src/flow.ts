@@ -137,10 +137,10 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** Pure SVG renderer for TUI (always renders the exact optimal min-cut transparently). */
-export function renderFlowGraphSvg(props: FlowGraphProps): string {
+/** Pure SVG renderer for TUI (supports optional manual node partition override, else exact optimal min-cut). */
+export function renderFlowGraphSvg(props: FlowGraphProps, manualVarInT?: ReadonlySet<string> | null): string {
   const { optInT } = solveExactMinCut(props.nodes, props.edges);
-  const varsInT = new Set(props.nodes.filter((n) => n.movable && optInT.has(n.id)).map((n) => n.id));
+  const varsInT = manualVarInT ?? new Set(props.nodes.filter((n) => n.movable && optInT.has(n.id)).map((n) => n.id));
   const res = evaluatePartition(props.nodes, props.edges, varsInT);
   const byId = new Map(props.nodes.map((n) => [n.id, n]));
   const out: string[] = [];

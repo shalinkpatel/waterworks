@@ -25,7 +25,7 @@ import {
   type ComponentRenderContext,
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
-import { buildHyperedgeGadget, renderFlowGraphSvg, type FlowGraphProps } from "../flow";
+import { buildHyperedgeGadget, renderFlowGraphSvg, solveExactMinCut, type FlowGraphProps } from "../flow";
 import { renderPlotSvg, type PlotProps } from "../plot";
 import { drawCachedImage, renderMathImage, renderSvgImage } from "./math";
 
@@ -614,16 +614,18 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
   const hasCap = typeof props.caption === "string" && Boolean(props.caption);
   const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
-  // Quantized 2x Retina width (2800px full-width, 1600px half-width); Kitty PNG (f=100) keeps payloads ~35KB.
-  const targetPx = inner.columns >= 80 ? 2800 : 1600;
+  // Quantized 2x Retina width (2000px full-width, 1300px half-width); crisp on Retina while fitting 10+ charts in 48MB terminal VRAM LRU.
+  const targetPx = inner.columns >= 80 ? 2000 : 1300;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
   if (raster && availRows >= 1) {
     // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
     const imgRows = Math.min(availRows, desiredRows);
     const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
-    drawCachedImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image, raster.png);
-    row += imgRows;
+    const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+    const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
+    drawCachedImage(ctx.frame, { x: xOff, y: yOff, columns: imgCols, rows: imgRows }, raster.image, raster.png);
+    row += availRows;
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, "[SVG figure]", ctx.frame.theme.muted, inner);
   }
@@ -857,6 +859,106 @@ const Stack = (ctx: ComponentRenderContext) => {
   }
 };
 
+interface FlowTuiProps extends RootProps {
+  title?: string;
+  tag?: string;
+  caption?: string;
+  flowProps: FlowGraphProps;
+  capSig: string;
+  stateKey: string;
+  session: ComponentRenderContext["session"];
+}
+interface FlowTuiParts {
+  readonly Root: RootFunction<Empty, Empty, FlowTuiProps>;
+  readonly Body: PartFunction<Empty, Empty, FlowTuiProps>;
+}
+
+const flowGraphPrimitive = definePrimitive<Empty, Empty, FlowTuiProps, FlowTuiParts>({
+  name: "ww-flowgraph",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const getManual = (props: FlowTuiProps): Set<string> | null => {
+      const saved = props.session.getValue(props.stateKey) as { sig?: string; vars?: string[] } | undefined;
+      if (saved && saved.sig === props.capSig && Array.isArray(saved.vars)) {
+        return new Set(saved.vars);
+      }
+      return null;
+    };
+    const imgRectFor = (rect: Rect, hasCap: boolean): Rect => {
+      const inner = inset(rect, [1, 2]);
+      const availRows = Math.max(1, inner.rows - (hasCap ? 1 : 0));
+      const asp = 920 / 310;
+      const desiredRows = Math.max(3, Math.round(inner.columns / (asp * 2.0)));
+      const imgRows = Math.min(availRows, desiredRows);
+      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(asp * imgRows * 2.0)));
+      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+      const yOff = inner.y + Math.max(0, Math.floor((availRows - imgRows) / 2));
+      return { x: xOff, y: yOff, columns: imgCols, rows: imgRows };
+    };
+    const draw = (part: Part<Empty, Empty, FlowTuiProps>) => {
+      const { frame, rect, props } = part;
+      const manual = getManual(props);
+      const tagText = manual ? `${props.tag ? props.tag + " · " : ""}manual (click s/t to snap)` : props.tag;
+      const inner = drawCardBox(frame, rect, props.title, tagText);
+      if (inner.rows <= 0 || inner.columns <= 0) return;
+      const hasCap = Boolean(props.caption);
+      const iRect = imgRectFor(rect, hasCap);
+      const svg = renderFlowGraphSvg(props.flowProps, manual);
+      const targetPx = inner.columns >= 80 ? 2000 : 1300;
+      const raster = renderSvgImage(svg, { maxWidthPx: targetPx });
+      if (raster) {
+        drawCachedImage(frame, iRect, raster.image, raster.png);
+      }
+      if (hasCap && iRect.y + iRect.rows < inner.y + inner.rows) {
+        drawInlineMathLine(frame, inner.x, iRect.y + iRect.rows, inner.columns, String(props.caption), frame.theme.muted, inner);
+      }
+    };
+    const mouse = (key: Key, part: Part<Empty, Empty, FlowTuiProps>) => {
+      const m = key.mouse;
+      if (!m || m.action !== "press" || m.button !== "left") return false;
+      const { props, rect } = part;
+      const iRect = imgRectFor(rect, Boolean(props.caption));
+      if (m.x < iRect.x || m.x >= iRect.x + iRect.columns || m.y < iRect.y || m.y >= iRect.y + iRect.rows) return false;
+      const svgX = ((m.x - iRect.x + 0.5) / Math.max(1, iRect.columns)) * 920;
+      const svgY = ((m.y - iRect.y + 0.5) / Math.max(1, iRect.rows)) * 310;
+      // Clicking source/sink resets to exact optimal min-cut; clicking movable u1/u2/u3 toggles S <-> T!
+      const nodes = props.flowProps.nodes || [];
+      let bestNode: (typeof nodes)[number] | null = null;
+      let bestDist = 64;
+      for (const n of nodes) {
+        const d = Math.hypot(svgX - n.x, svgY - n.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestNode = n;
+        }
+      }
+      if (!bestNode) return false;
+      if (bestNode.role === "source" || bestNode.role === "sink") {
+        props.session.setValue(props.stateKey, null);
+        part.frame.redraw();
+        return true;
+      }
+      if (!bestNode.movable) return false;
+      let cur = getManual(props);
+      if (!cur) {
+        // Initialize from current optimal min-cut so toggling flips just the clicked node!
+        const opt = solveExactMinCut(props.flowProps.nodes, props.flowProps.edges).optInT;
+        cur = new Set(nodes.filter((n) => n.movable && opt.has(n.id)).map((n) => n.id));
+      } else {
+        cur = new Set(cur);
+      }
+      if (cur.has(bestNode.id)) cur.delete(bestNode.id);
+      else cur.add(bestNode.id);
+      props.session.setValue(props.stateKey, { sig: props.capSig, vars: [...cur] });
+      part.frame.redraw();
+      return true;
+    };
+    const Body = slot("body", { focusable: true, mouse, draw });
+    return { Root, Body };
+  },
+});
+
 const FlowGraph = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
   const he = props.hyperedge as { w_e: number; l1: number; l2: number } | undefined;
@@ -864,26 +966,21 @@ const FlowGraph = (ctx: ComponentRenderContext) => {
     nodes: (props.nodes as FlowGraphProps["nodes"]) || [],
     edges: (props.edges as FlowGraphProps["edges"]) || [],
   };
-  const svg = renderFlowGraphSvg({
-    ...(props as unknown as FlowGraphProps),
-    nodes: built.nodes,
-    edges: built.edges,
-  });
-  Figure({
-    ...ctx,
-    node: {
-      ...ctx.node,
-      props: {
-        title: props.title,
-        subtitle: props.subtitle,
-        tag: props.tag,
-        tagTone: props.tagTone,
-        caption: props.caption,
-        svg,
-        aspect: 920 / 310,
-      },
+  const capSig = he ? `${he.w_e}|${he.l1}|${he.l2}` : "static";
+  flowGraphPrimitive.Root(
+    ctx.frame,
+    {
+      id: `fg:${ctx.node.key}`,
+      title: typeof props.title === "string" ? props.title : undefined,
+      tag: typeof props.tag === "string" ? props.tag : undefined,
+      caption: typeof props.caption === "string" ? props.caption : undefined,
+      flowProps: { ...(props as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges },
+      capSig,
+      stateKey: `/__wwFlowT_${ctx.node.key}`,
+      session: ctx.session,
     },
-  });
+    (root) => flowGraphPrimitive.Body(root, ctx.rect),
+  );
 };
 
 const Stat = (ctx: ComponentRenderContext) => {
@@ -1520,6 +1617,38 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
   }
 };
 
+const CommentThread = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as { comments?: CommentEntry[] };
+  const comments = Array.isArray(props.comments) ? props.comments : [];
+  const inner = drawCardBox(ctx.frame, ctx.rect, "Thread Detail");
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+  if (comments.length === 0) {
+    text(ctx.frame, inner.x, inner.y, "No comments yet. Press c (area) or e (element) to add one.", ctx.frame.theme.muted, inner);
+    return;
+  }
+  const selId = String(ctx.session.getValue("/__wwSelectedComment") ?? "");
+  const found = comments.findIndex((c) => c.id === selId);
+  const idx = found >= 0 ? found : comments.length - 1;
+  const c = comments[idx];
+  const mdLines: string[] = [
+    `### #${idx + 1} · ${c.target} ${c.cleared ? "(resolved)" : "(active)"}`,
+    "",
+    c.text,
+  ];
+  if (c.replies.length === 0) {
+    mdLines.push("", "*Waiting for agent reply…*");
+  } else {
+    c.replies.forEach((r, ri) => {
+      mdLines.push("", `#### Agent Reply${c.replies.length > 1 ? ` ${ri + 1}` : ""}`, r);
+    });
+  }
+  Markdown({
+    ...ctx,
+    rect: inner,
+    node: { ...ctx.node, type: "Markdown", props: { content: mdLines.join("\n") }, children: [] },
+  });
+};
+
 export const wwTuiComponents: ComponentRegistry = {
   ...standardComponents,
   Stack,
@@ -1534,6 +1663,7 @@ export const wwTuiComponents: ComponentRegistry = {
   Plot,
   Slider,
   FlowGraph,
+  CommentThread,
   Stat,
   BarChart,
   LineChart,
@@ -1625,29 +1755,40 @@ export function wrapWithChrome(
     children: [`${prefix}composer_meta`, `${prefix}composer_input`, `${prefix}composer_actions`],
   };
 
-  // Popup 2: Comments list & replies (toggled by `[m] Comments` button or `m` key)
-  const threadLines: string[] = [];
-  if (comments.length === 0) {
-    threadLines.push("No comments yet. Press `c` to drag an area or `e` to pick an element.");
-  } else {
-    comments.forEach((c, i) => {
-      const flag = c.cleared ? " (cleared)" : "";
-      threadLines.push(`#${i + 1} [${c.target}]${flag}: ${c.text}`);
-      for (const r of c.replies) threadLines.push(`   ↳ ${r}`);
-    });
-  }
+  // Popup 2: Master–detail Comments & full wrapped agent reply thread viewer (toggled by `m`)
+  const listItems = comments.length === 0
+    ? [{ value: "__none", label: "No comments yet" }]
+    : comments.map((c, i) => {
+        const badge = c.cleared ? "✓" : c.replies.length > 0 ? "↩" : "•";
+        const snip = c.text.length > 22 ? `${c.text.slice(0, 21)}…` : c.text;
+        return { value: c.id, label: `#${i + 1} ${badge} ${c.target}: ${snip}` };
+      });
   elements[`${prefix}comments_list`] = {
-    type: "ScrollArea",
+    type: "Listbox",
     props: {
-      lines: threadLines,
-      stickToEnd: true,
-      size: 10,
+      label: "Threads (↑/↓ or click)",
+      items: listItems,
+      value: { $bindState: "/__wwSelectedComment" },
+      size: 34,
     },
     children: [],
   };
+  elements[`${prefix}comments_detail`] = {
+    type: "CommentThread",
+    props: {
+      comments,
+      size: 64,
+    },
+    children: [],
+  };
+  elements[`${prefix}comments_split`] = {
+    type: "Stack",
+    props: { direction: "horizontal", gap: 1, size: 17 },
+    children: [`${prefix}comments_list`, `${prefix}comments_detail`],
+  };
   elements[`${prefix}comments_close`] = {
     type: "Button",
-    props: { label: "Close", size: 10 },
+    props: { label: "Close (Esc)", size: 14 },
     on: { press: { action: "setState", params: { statePath: "/__wwCommentsOpen", value: false } } },
     children: [],
   };
@@ -1657,10 +1798,10 @@ export function wrapWithChrome(
       open: { $bindState: "/__wwCommentsOpen" },
       title: `Comments (${commentBadge})`,
       dismissible: true,
-      width: 72,
-      height: 16,
+      width: 104,
+      height: 22,
     },
-    children: [`${prefix}comments_list`, `${prefix}comments_close`],
+    children: [`${prefix}comments_split`, `${prefix}comments_close`],
   };
 
   elements[`${prefix}root`] = {
@@ -1681,6 +1822,7 @@ export function wrapWithChrome(
       __wwComposerOpen: false,
       __wwCommentsOpen: false,
       __wwCommentText: "",
+      __wwSelectedComment: comments.length > 0 ? comments[comments.length - 1].id : "",
     },
   };
 }

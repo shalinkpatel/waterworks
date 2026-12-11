@@ -123,6 +123,7 @@ async function main() {
     const composerOpen = Boolean(app.session.getValue("/__wwComposerOpen"));
     const commentsOpen = Boolean(app.session.getValue("/__wwCommentsOpen"));
     const draftText = String(app.session.getValue("/__wwCommentText") || "");
+    const selectedComment = String(app.session.getValue("/__wwSelectedComment") || "");
     const wrapped = wrapWithChrome(currentSpec, {
       title,
       status,
@@ -134,6 +135,12 @@ async function main() {
       __wwComposerOpen: composerOpen,
       __wwCommentsOpen: commentsOpen,
       __wwCommentText: draftText,
+      __wwSelectedComment:
+        selectedComment && comments.some((c) => c.id === selectedComment)
+          ? selectedComment
+          : comments.length > 0
+            ? comments[comments.length - 1].id
+            : "",
     };
     app.session.dispatch({ type: "spec.set", spec: wrapped });
     app.tui.redraw();
@@ -208,6 +215,24 @@ async function main() {
         return true;
       }
       if (app.session.getValue("/__wwComposerOpen")) return false;
+      if (app.session.getValue("/__wwCommentsOpen") && comments.length > 0) {
+        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+          const cur = String(app.session.getValue("/__wwSelectedComment") || "");
+          const idx = comments.findIndex((c) => c.id === cur);
+          const nextIdx = idx < 0 ? 0 : (idx + 1) % comments.length;
+          app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
+          app.tui.redraw();
+          return true;
+        }
+        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+          const cur = String(app.session.getValue("/__wwSelectedComment") || "");
+          const idx = comments.findIndex((c) => c.id === cur);
+          const nextIdx = idx < 0 ? comments.length - 1 : (idx - 1 + comments.length) % comments.length;
+          app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
+          app.tui.redraw();
+          return true;
+        }
+      }
       if (key.name === "char" && key.text === "c") {
         bridge.onSetMode(bridge.mode === "area" ? null : "area");
         return true;
@@ -354,9 +379,9 @@ async function main() {
     for (const el of Object.values(s.elements)) {
       const p = (el.props || {}) as Record<string, unknown>;
       if (el.type === "Figure" && typeof p.svg === "string") {
-        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 2800 }); });
+        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 2000 }); });
       } else if (el.type === "Plot") {
-        const px = typeof p.width === "number" && p.width < 700 ? 1600 : 2800;
+        const px = typeof p.width === "number" && p.width < 700 ? 1300 : 2000;
         queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps), { maxWidthPx: px }); });
       } else if (el.type === "FlowGraph") {
         const he = p.hyperedge as { w_e?: number; l1?: number; l2?: number } | undefined;
@@ -364,7 +389,7 @@ async function main() {
           const built = he
             ? buildHyperedgeGadget(Number(he.w_e ?? 120), Number(he.l1 ?? 70), Number(he.l2 ?? -15))
             : { nodes: (p.nodes as FlowGraphProps["nodes"]) || [], edges: (p.edges as FlowGraphProps["edges"]) || [] };
-          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 2800 });
+          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 2000 });
         });
       }
     }

@@ -287,24 +287,55 @@ export function renderSvgImage(
 }
 
 const KITTY_CHUNK = 4096;
+// Keep terminal GPU texture footprint strictly below any terminal's Kitty quota (~128-320MB)
+// so the terminal never silently evicts earlier images behind JS's back when scrolling down & up.
+const MAX_TERMINAL_IMG_BYTES = 48 * 1024 * 1024;
+const MAX_TERMINAL_IMG_COUNT = 180;
+const terminalResident = new Map<number, { img: Image & { id: number; sent: boolean; columns: number; rows: number }; bytes: number }>();
+let terminalResidentBytes = 0;
 
 /**
- * Transmits an image once using Kitty Graphics PNG (`f=100`, ~300x smaller than raw `f=32` RGBA),
- * then delegates placement & non-Kitty half-block fallback to `tui.drawImage`.
+ * Transmits an image via Kitty Graphics PNG (`f=100`, ~300x smaller than raw `f=32` RGBA),
+ * managing a bounded terminal-VRAM LRU so scrolling down and back up never loses images.
  */
 export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Uint8Array): void {
-  const img = image as Image & { id: number; sent: boolean };
+  const img = image as Image & { id: number; sent: boolean; columns: number; rows: number };
   const f = frame as Frame & { graphics?: boolean; graphicsOut?: string[] };
-  if (f.graphics && f.graphicsOut && !img.sent && png && png.length > 0) {
-    const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
-    let out = "";
-    for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
-      const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
-      const keys = at === 0 ? `a=t,f=100,i=${img.id},q=2,m=${more}` : `m=${more}`;
-      out += `\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`;
+  if (f.graphics && f.graphicsOut && png && png.length > 0) {
+    const imgBytes = Math.max(4096, img.width * img.height * 4);
+    if (img.sent && terminalResident.has(img.id)) {
+      // Touch MRU
+      const entry = terminalResident.get(img.id)!;
+      terminalResident.delete(img.id);
+      terminalResident.set(img.id, entry);
+    } else {
+      // Evict oldest resident images explicitly (`a=d,d=i`) before terminal quota silently drops them
+      while (
+        terminalResident.size > 0 &&
+        (terminalResidentBytes + imgBytes > MAX_TERMINAL_IMG_BYTES || terminalResident.size >= MAX_TERMINAL_IMG_COUNT)
+      ) {
+        const oldestKey = terminalResident.keys().next().value;
+        if (oldestKey === undefined) break;
+        const old = terminalResident.get(oldestKey)!;
+        terminalResident.delete(oldestKey);
+        terminalResidentBytes = Math.max(0, terminalResidentBytes - old.bytes);
+        old.img.sent = false;
+        old.img.columns = 0;
+        old.img.rows = 0;
+        f.graphicsOut.push(`\x1b_Ga=d,d=i,i=${old.img.id},q=2\x1b\\`);
+      }
+      const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
+      let out = "";
+      for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
+        const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
+        const keys = at === 0 ? `a=t,f=100,i=${img.id},q=2,m=${more}` : `m=${more}`;
+        out += `\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`;
+      }
+      f.graphicsOut.push(out);
+      img.sent = true;
+      terminalResident.set(img.id, { img, bytes: imgBytes });
+      terminalResidentBytes += imgBytes;
     }
-    f.graphicsOut.push(out);
-    img.sent = true;
   }
   drawImage(frame, rect, image);
 }
