@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "npm run build:web && npm run build:tui",
-    "build:web": "esbuild src/web/index.tsx --bundle --format=esm --platform=browser --jsx=automatic --minify --outfile=../priv/canvas/spec.js",
+    "build:web": "esbuild src/web/index.tsx --bundle --format=esm --platform=browser --jsx=automatic --minify --define:PACKAGE_VERSION='\"3.2.1\"' --outfile=../priv/canvas/spec.js",
     "build:tui": "esbuild src/tui/cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=dist/tui.mjs",
     "typecheck": "tsc --noEmit",
     "test": "esbuild src/test.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=dist/test.mjs && node --test dist/test.mjs"

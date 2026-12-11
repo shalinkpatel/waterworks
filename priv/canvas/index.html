@@ -21,8 +21,8 @@
       #status { font-size: 0.75rem; opacity: 0.75; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       button { padding: 0.3rem 0.7rem; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; font-size: 0.8rem; white-space: nowrap; }
       button kbd { font: 500 0.7rem ui-monospace, monospace; opacity: 0.65; margin-left: 0.3rem; }
-      button.primary, button[aria-pressed="true"], button[aria-expanded="true"] { background: var(--accent); border-color: var(--accent); color: white; }
-      button.primary kbd, button[aria-pressed="true"] kbd { opacity: 0.9; }
+      header button.primary, header button[aria-pressed="true"], header button[aria-expanded="true"], #composer button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+      header button.primary kbd, header button[aria-pressed="true"] kbd { opacity: 0.9; }
       button:disabled { opacity: 0.4; cursor: default; }
       main { height: 100vh; overflow: auto; }
       #board { position: relative; }
@@ -36,7 +36,7 @@
       .stat .value { font-size: 2.2rem; font-weight: 650; }
       .stat .delta { font-size: 0.85rem; opacity: 0.75; }
       .text p { white-space: pre-wrap; margin: 0; }
-      svg { width: 100%; height: 9rem; display: block; }
+      #panels svg { width: 100%; height: 9rem; display: block; }
       .legend { display: flex; gap: 0.75rem; flex-wrap: wrap; font-size: 0.8rem; }
       .legend span::before { content: ""; display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.3rem; border-radius: 2px; background: var(--c); }
       .range { font-size: 0.75rem; opacity: 0.65; }

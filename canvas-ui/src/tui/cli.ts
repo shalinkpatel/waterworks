@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { JsonPatch, Spec } from "@json-render/core";
 import { runTui } from "@json-render/tui";
 import { applyPatches, panelsToSpec, type LegacyPanel } from "../catalog";
+import { handleCommentsKey, handleOverlayKey } from "./chrome";
 import {
   attachBridge,
   wrapWithChrome,
@@ -40,7 +44,7 @@ function parseArgs(argv: string[]): Credentials {
     else if (arg === "--token" && argv[i + 1]) token = argv[++i];
     else if (arg === "-h" || arg === "--help") {
       console.error(
-        "Usage: ww canvas view <canvas-url> | --endpoint <id> --token <token> [--url <base-url>]",
+        "Usage: ww canvas view <canvas-url | endpoint-id> | --endpoint <id> --token <token> [--url <base-url>]",
       );
       process.exit(0);
     } else if (!arg.startsWith("-")) {
@@ -48,8 +52,25 @@ function parseArgs(argv: string[]): Credentials {
     }
   }
 
+  if (urlArg && !urlArg.includes("://") && /^[A-Za-z0-9_-]+$/.test(urlArg)) {
+    const cachePath = join(homedir(), ".cache", "ww", "canvases", `${urlArg}.url`);
+    try {
+      urlArg = readFileSync(cachePath, "utf8").trim();
+    } catch {
+      console.error(`ww canvas view: no cached canvas URL for ${urlArg} (${cachePath}); pass the full URL instead`);
+      process.exit(1);
+    }
+  }
+
   if (urlArg) {
-    const parsed = new URL(urlArg);
+    let parsed: URL;
+    try {
+      parsed = new URL(urlArg);
+    } catch {
+      console.error(`ww canvas view: invalid canvas URL "${urlArg}"`);
+      console.error("Usage: ww canvas view <canvas-url | endpoint-id> | --endpoint <id> --token <token> [--url <base-url>]");
+      process.exit(1);
+    }
     const hash = new URLSearchParams(parsed.hash.replace(/^#/, ""));
     baseUrl = parsed.origin;
     endpoint = hash.get("endpoint") || endpoint;
@@ -117,20 +138,29 @@ async function main() {
   let bridge!: TuiInteractionBridge;
 
   const refresh = () => {
-    const composerOpen = Boolean(app.session.getValue("/__wwComposerOpen"));
-    const commentsOpen = Boolean(app.session.getValue("/__wwCommentsOpen"));
-    const draftText = String(app.session.getValue("/__wwCommentText") || "");
+    const prev = (app.session.state || {}) as Record<string, unknown>;
+    const selectedComment = String(prev.__wwSelectedComment || "");
     const wrapped = wrapWithChrome(currentSpec, {
       title,
       status,
       comments,
       draftLabel: bridge.draft?.label,
     });
+    // Only carry TUI chrome keys across spec.set so agent /state/* patches always take effect.
     wrapped.state = {
       ...(wrapped.state || {}),
-      __wwComposerOpen: composerOpen,
-      __wwCommentsOpen: commentsOpen,
-      __wwCommentText: draftText,
+      __wwComposerOpen: Boolean(prev.__wwComposerOpen),
+      __wwCommentsOpen: Boolean(prev.__wwCommentsOpen),
+      __wwCommentText: String(prev.__wwCommentText || ""),
+      __wwSelectedComment:
+        selectedComment && comments.some((c) => c.id === selectedComment)
+          ? selectedComment
+          : comments.length > 0
+            ? comments[comments.length - 1].id
+            : "",
+      __wwCommentDetailOpen: Boolean(prev.__wwCommentDetailOpen),
+      __wwCommentDetailScroll: Number(prev.__wwCommentDetailScroll || 0),
+      ...(prev.__wwScrollIdx !== undefined ? { __wwScrollIdx: prev.__wwScrollIdx } : {}),
     };
     app.session.dispatch({ type: "spec.set", spec: wrapped });
     app.tui.redraw();
@@ -155,15 +185,20 @@ async function main() {
       if (nextMode) {
         app.session.setValue("/__wwComposerOpen", false);
         app.session.setValue("/__wwCommentsOpen", false);
+        app.tui.frame.focused = "__ww_overlay/surface";
       }
-      refresh();
+      app.tui.redraw();
     },
     onToggleComments: () => {
       bridge.mode = null;
       const next = !Boolean(app.session.getValue("/__wwCommentsOpen"));
       app.session.setValue("/__wwComposerOpen", false);
+      app.session.setValue("/__wwCommentDetailOpen", false);
       app.session.setValue("/__wwCommentsOpen", next);
-      refresh();
+      if (next) {
+        app.tui.frame.focused = "__ww_comments_modal/surface";
+      }
+      app.tui.redraw();
     },
     onPickComplete: (draft: DraftSelection) => {
       bridge.mode = null;
@@ -185,42 +220,45 @@ async function main() {
     mouse: true,
     keys: (key) => {
       if (!key.alone) return false;
-      if (key.name === "escape") {
-        if (bridge.mode) {
-          bridge.onSetMode(null);
-          return true;
-        }
-        if (app.session.getValue("/__wwComposerOpen")) {
-          bridge.draft = null;
-          app.session.setValue("/__wwComposerOpen", false);
-          refresh();
-          return true;
-        }
-        if (app.session.getValue("/__wwCommentsOpen")) {
-          app.session.setValue("/__wwCommentsOpen", false);
-          refresh();
-          return true;
-        }
+      if (app.session.getValue("/__wwComposerOpen")) return false;
+      if (app.session.getValue("/__wwCommentsOpen")) {
+        return handleCommentsKey(key, comments, app.session, () => app.tui.redraw());
+      }
+      if (bridge.mode) {
+        return handleOverlayKey(key, bridge, () => app.tui.redraw());
+      }
+      if (key.name === "escape" || (key.name === "char" && key.text === "q")) {
         app.stop(undefined, 0);
         return true;
       }
-      if (app.session.getValue("/__wwComposerOpen")) return false;
       if (key.name === "char" && key.text === "c") {
-        bridge.onSetMode(bridge.mode === "area" ? null : "area");
+        bridge.onSetMode("area");
         return true;
       }
       if (key.name === "char" && key.text === "e") {
-        bridge.onSetMode(bridge.mode === "element" ? null : "element");
+        bridge.onSetMode("element");
         return true;
       }
       if (key.name === "char" && key.text === "m") {
         bridge.onToggleComments();
         return true;
       }
-      if (key.name === "char" && key.text === "q") {
-        app.stop(undefined, 0);
+      const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
+      const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+      const setScroll = (next: number) => {
+        const clamped = Math.max(0, Math.min(max, next));
+        if (clamped !== cur) {
+          app.session.setValue("/__wwScrollIdx", clamped);
+          app.tui.redraw();
+        }
         return true;
-      }
+      };
+      if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 1);
+      if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 1);
+      if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + 3);
+      if (key.name === "pageup") return setScroll(cur - 3);
+      if (key.name === "char" && key.text === "g") return setScroll(0);
+      if (key.name === "char" && key.text === "G") return setScroll(max);
       return false;
     },
     actions: {
@@ -267,7 +305,14 @@ async function main() {
           id,
         );
         const anchor = draft.element?.id || draft.panels.map((p) => p.id).join(", ") || "area";
-        comments = [...comments, { id, target: anchor, text: textVal, region: draft.region, replies: [] }];
+        const rawKeys = draft.element?.id ? [draft.element.id] : draft.panels.map((p) => p.id);
+        const contentKeys = rawKeys.filter((k) => k !== "header");
+        const anchorKeys = contentKeys.length > 0 ? contentKeys : rawKeys;
+        const scrollIdx = Number(ctx.state.__wwScrollIdx ?? 0);
+        comments = [
+          ...comments,
+          { id, target: anchor, text: textVal, region: draft.region, replies: [], anchorKeys, scrollIdx },
+        ];
         bridge.comments = comments;
         refresh();
       },
@@ -350,13 +395,50 @@ async function main() {
         break;
       }
 
+      case "canvas.comment.v1": {
+        const cid = msg.reply_to || msg.id;
+        if (typeof payload.text === "string") {
+          const existingIdx = comments.findIndex((c) => c.id === cid);
+          if (existingIdx < 0) {
+            const rawPanels = Array.isArray(payload.panels) ? (payload.panels as Array<{ id?: string; title?: string }>) : [];
+            const elem = payload.element && typeof payload.element === "object"
+              ? (payload.element as { id?: string; panel?: string })
+              : undefined;
+            const anchor = elem?.id || elem?.panel || rawPanels.map((p) => p.id || p.title).filter(Boolean).join(", ") || "area";
+            const rawKeys = elem?.id ? [elem.id] : rawPanels.map((p) => p.id).filter((x): x is string => Boolean(x));
+            const contentKeys = rawKeys.filter((k) => k !== "header");
+            const anchorKeys = contentKeys.length > 0 ? contentKeys : rawKeys;
+            const reg = payload.region && typeof payload.region === "object"
+              ? (payload.region as { x: number; y: number; width: number; height: number })
+              : { x: 0, y: 0, width: 0, height: 0 };
+            comments = [
+              ...comments,
+              { id: cid, target: anchor, text: payload.text, region: reg, replies: [], anchorKeys },
+            ];
+            bridge.comments = comments;
+            refresh();
+          }
+        }
+        break;
+      }
+
       case "canvas.reply.v1": {
         if (typeof payload.text === "string") {
-          const idx = comments.findIndex((c) => c.id === msg.reply_to);
+          const targetId = msg.reply_to || msg.id;
+          const idx = comments.findIndex((c) => c.id === targetId);
           if (idx >= 0) {
             comments = comments.map((c, i) => (i === idx ? { ...c, replies: [...c.replies, payload.text as string] } : c));
           } else {
-            comments = [...comments, { id: msg.id, target: "agent", text: "(reply)", region: { x: 0, y: 0, width: 0, height: 0 }, replies: [payload.text] }];
+            comments = [
+              ...comments,
+              {
+                id: targetId,
+                target: "prior session",
+                text: "(from prior session)",
+                region: { x: 0, y: 0, width: 0, height: 0 },
+                replies: [payload.text],
+              },
+            ];
           }
           bridge.comments = comments;
           refresh();
@@ -410,8 +492,18 @@ async function main() {
     const ws = new WebSocket(wsUrl, ["ww", `ww-token.${creds.token}`]);
     socket = ws;
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       status = "live";
+      // Re-sync history after socket subscribes so messages acked by a sibling viewer mid-handshake are never missed.
+      try {
+        const res = await fetch(`${creds.baseUrl}/v1/endpoints/${creds.endpoint}/history`, {
+          headers: { authorization: `Bearer ${creds.token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { messages: WireMessage[] };
+          for (const msg of data.messages) applyMessage(msg);
+        }
+      } catch {}
       refresh();
     };
     ws.onmessage = (event) => {

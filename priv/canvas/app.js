@@ -25,6 +25,35 @@ const unreported = new Map(); // rejected delta id -> core.error.v1 for its send
 // A delta that does not fit the current page is answered with an error so its publisher can
 // send a full page. The id derives from the delta, so history replays do not duplicate it.
 function apply(message) {
+  if (message.type === "canvas.comment.v1") {
+    const p = message.payload || {};
+    const cid = message.reply_to || message.id;
+    const existing = comments.find((c) => c.id === cid);
+    if (existing) {
+      if (existing.status !== "sent") {
+        existing.status = "sent";
+        saveComments();
+      }
+    } else if (typeof p.text === "string") {
+      const panelNames = Array.isArray(p.panels)
+        ? p.panels.map((x) => (typeof x === "string" ? x : x?.title || x?.id)).filter(Boolean)
+        : [];
+      const region = p.region && typeof p.region === "object"
+        ? p.region
+        : { x: 0, y: 0, width: 0, height: 0 };
+      comments.push({
+        id: cid,
+        text: p.text,
+        region,
+        panels: panelNames,
+        panel_ids: Array.isArray(p.panels) ? p.panels.map((x) => x?.id).filter(Boolean) : [],
+        element: p.element || undefined,
+        status: "sent",
+        created_at: Date.parse(message.received_at) || Date.now(),
+      });
+      saveComments();
+    }
+  }
   const before = state.stale;
   try {
     state = applyMessage(state, message);
@@ -112,8 +141,17 @@ async function connect() {
   const current = new WebSocket(url, ["ww", `ww-token.${creds.token}`]);
   socket = current;
 
-  current.onopen = () => {
+  current.onopen = async () => {
     setStatus("live");
+    // Re-sync history after socket subscribes so messages acked by a sibling viewer mid-handshake are never missed.
+    try {
+      const response = await fetch(`/v1/endpoints/${creds.id}/history`, {
+        headers: { authorization: `Bearer ${creds.token}` },
+      });
+      if (response.ok) {
+        for (const message of (await response.json()).messages) apply(message);
+      }
+    } catch {}
     render();
     reportErrors();
   };

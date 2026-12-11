@@ -171,6 +171,43 @@ defmodule WwTest do
     refute_receive {:ww_message, _}, 50
   end
 
+  test "canvas endpoints fan out live updates and mirrored comments to multiple viewers (web + tui)" do
+    {agent, agent_token} = endpoint!("agent", "agent")
+    {canvas, canvas_token} = endpoint!("tool", "shared canvas", ["canvas.render.v1"], %{"tool" => "canvas"})
+    parent = self()
+
+    viewer2 =
+      spawn(fn ->
+        receive do
+          {:ww_message, msg} -> send(parent, {:v2, msg})
+        end
+
+        receive do
+          {:ww_message, msg} -> send(parent, {:v2, msg})
+        end
+      end)
+
+    :ok = Ww.subscribe(canvas.id, canvas_token, viewer2)
+    :ok = Ww.subscribe(canvas.id, canvas_token)
+    assert length(:pg.get_members(:ww, {:endpoint, canvas.id})) == 2
+
+    {:ok, render_msg} = Ww.send_message(agent.id, agent_token, canvas.id, "canvas.render.v1", %{"title" => "Sync"})
+    assert_receive {:ww_message, %Message{id: rid}}, 500
+    assert rid == render_msg.id
+    assert_receive {:v2, %Message{id: ^rid}}, 500
+
+    # Outbound comment to agent is mirrored back to canvas history & both viewers
+    {:ok, comment_msg} =
+      Ww.send_message(canvas.id, canvas_token, agent.id, "canvas.comment.v1", %{"text" => "hello from web"})
+
+    assert_receive {:ww_message, %Message{type: "canvas.comment.v1", reply_to: cid}}, 500
+    assert cid == comment_msg.id
+    assert_receive {:v2, %Message{type: "canvas.comment.v1", reply_to: ^cid}}, 500
+
+    {:ok, hist} = Ww.history(canvas.id, canvas_token)
+    assert Enum.any?(hist, &(&1.type == "canvas.comment.v1" and &1.reply_to == comment_msg.id))
+  end
+
   defp endpoint!(kind, name, accepts \\ [], metadata \\ %{}) do
     {:ok, endpoint, token} =
       Ww.register_endpoint(

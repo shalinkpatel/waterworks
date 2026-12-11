@@ -1,20 +1,69 @@
-import React, { useEffect, useRef, useState } from "react";
-import katex from "katex";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { mathjax } from "mathjax-full/js/mathjax.js";
+import { TeX } from "mathjax-full/js/input/tex.js";
+import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
+import { SVG } from "mathjax-full/js/output/svg.js";
+import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
+import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
+import { SafeHandler } from "mathjax-full/js/ui/safe/SafeHandler.js";
 import {
   useBoundProp,
   type ComponentRegistry,
   type ComponentRenderProps,
 } from "@json-render/react";
 import { computeLinePaths, formatNumber } from "../catalog";
+import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut, type FlowGraphProps } from "../flow";
+import { computePlotLayout, placePlotLabels, seriesColor, type PlotProps } from "../plot";
+
+// Real MathJax v3 SVG typesetting (self-contained TeX vector glyphs, zero external fonts/CDN).
+const mjAdaptor = liteAdaptor();
+SafeHandler(RegisterHTMLHandler(mjAdaptor));
+const mjDisabled = new Set(["html", "noerrors", "noundefined"]);
+const mjPackages = (AllPackages as string[]).filter((n) => !mjDisabled.has(n));
+const mjInput = new TeX({ packages: mjPackages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
+const mjOutput = new SVG({ fontCache: "none", mtextInheritFont: false });
+const mjDoc = mathjax.document("", {
+  InputJax: mjInput,
+  OutputJax: mjOutput,
+  safeOptions: { allow: { URLs: "none", classes: "safe", cssIDs: "safe", styles: "none" } },
+});
+const mathSvgCache = new Map<string, string>();
+
+export function mathJaxCss(): string {
+  return mjAdaptor.textContent(mjOutput.styleSheet(mjDoc) as never);
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderMathJaxSvg(latex: string, display: boolean): string {
+  const key = `${display ? 1 : 0}\0${latex}`;
+  const cached = mathSvgCache.get(key);
+  if (cached !== undefined) {
+    mathSvgCache.delete(key);
+    mathSvgCache.set(key, cached);
+    return cached;
+  }
+  let out = "";
+  try {
+    mjInput.reset();
+    const node = mjDoc.convert(latex, { display });
+    // Emit official MathJax <mjx-container jax="SVG"> verbatim (zero regex slicing, zero attribute stripping).
+    out = mjAdaptor.outerHTML(node);
+  } catch {
+    out = escapeHtml(latex);
+  }
+  if (mathSvgCache.size >= 1024) {
+    const oldest = mathSvgCache.keys().next().value;
+    if (oldest !== undefined) mathSvgCache.delete(oldest);
+  }
+  mathSvgCache.set(key, out);
+  return out;
+}
 
 function MathHtml({ latex, display = false }: { latex: string; display?: boolean }) {
-  const html = katex.renderToString(latex, {
-    displayMode: display,
-    output: "mathml",
-    throwOnError: false,
-    strict: false,
-    trust: false,
-  });
+  const html = renderMathJaxSvg(latex, display);
   return <span className={display ? "ww-math-display" : "ww-math-inline"} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -67,23 +116,25 @@ function highlightText(text: string, query?: string): React.ReactNode {
 
 function renderInlineMarkdown(line: string): React.ReactNode {
   const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\\\(.+?\\\)|\$[^$\n]+\$|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
+  // Match math and inline code BEFORE bold/italic so `*` inside LaTeX (e.g. x^*) never breaks math,
+  // and recurse inside bold/italic so **$x$** and **`code`** render properly.
+  const regex = /(`[^`]+`|\\\(.+?\\\)|\$[^$\n]+\$|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
   while ((match = regex.exec(line)) !== null) {
     if (match.index > last) tokens.push(line.slice(last, match.index));
     const tok = match[0];
-    if (tok.startsWith("**")) {
-      tokens.push(<strong key={idx++}>{tok.slice(2, -2)}</strong>);
-    } else if (tok.startsWith("*")) {
-      tokens.push(<em key={idx++}>{tok.slice(1, -1)}</em>);
-    } else if (tok.startsWith("`")) {
+    if (tok.startsWith("`")) {
       tokens.push(<code key={idx++}>{tok.slice(1, -1)}</code>);
     } else if (tok.startsWith("\\(")) {
       tokens.push(<MathHtml key={idx++} latex={tok.slice(2, -2)} />);
     } else if (tok.startsWith("$")) {
       tokens.push(<MathHtml key={idx++} latex={tok.slice(1, -1)} />);
+    } else if (tok.startsWith("**")) {
+      tokens.push(<strong key={idx++}>{renderInlineMarkdown(tok.slice(2, -2))}</strong>);
+    } else if (tok.startsWith("*")) {
+      tokens.push(<em key={idx++}>{renderInlineMarkdown(tok.slice(1, -1))}</em>);
     } else if (tok.startsWith("[")) {
       const sep = tok.indexOf("](");
       const label = tok.slice(1, sep);
@@ -144,6 +195,61 @@ function renderMarkdownBlocks(content: string): React.ReactNode {
   return blocks;
 }
 
+const SAFE_SVG_TAGS = new Set([
+  "svg", "g", "defs", "marker", "clippath", "lineargradient", "radialgradient", "stop", "title", "desc",
+  "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan",
+]);
+const SAFE_SVG_ATTRS = new Set([
+  "xmlns", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+  "d", "points", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+  "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "transform", "style",
+  "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline",
+  "letter-spacing", "dx", "dy", "id", "class", "marker-end", "marker-start", "marker-mid",
+  "markerwidth", "markerheight", "refx", "refy", "orient", "markerunits", "offset", "stop-color", "stop-opacity",
+  "clip-path", "preserveaspectratio", "role", "aria-label",
+]);
+
+function sanitizeSvg(raw: string): string {
+  const m = /<svg\b[\s\S]*<\/svg>/i.exec(raw);
+  if (!m) return "";
+  if (typeof DOMParser !== "undefined" && typeof XMLSerializer !== "undefined") {
+    try {
+      const doc = new DOMParser().parseFromString(m[0], "image/svg+xml");
+      const root = doc.documentElement;
+      if (!root || root.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return "";
+      const walk = (el: Element) => {
+        for (const child of Array.from(el.children)) {
+          if (!SAFE_SVG_TAGS.has(child.tagName.toLowerCase())) {
+            child.remove();
+            continue;
+          }
+          walk(child);
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || !SAFE_SVG_ATTRS.has(name)) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if (name === "style" && /url\s*\(|expression\s*\(|@import/i.test(attr.value)) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      };
+      walk(root);
+      return new XMLSerializer().serializeToString(root);
+    } catch {
+      return "";
+    }
+  }
+  // SSR fallback (no DOMParser in Node)
+  return m[0]
+    .replace(/<(script|style|foreignObject|iframe|object|embed|a|use|animate|set)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|foreignObject|iframe|object|embed|a|use|animate|set)\b[^>]*\/?>/gi, "")
+    .replace(/[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+}
+
 function TagBadge({ tag, tone }: { tag?: string; tone?: string }) {
   if (!tag) return null;
   const cls = tone === "amber" ? "ww-tag ww-tag-amber" : tone === "muted" ? "ww-tag ww-tag-muted" : "ww-tag";
@@ -158,8 +264,8 @@ export const webRegistry: ComponentRegistry = {
     return (
       <div className="ww-report-header" data-spec-type="Header">
         {kicker ? <div className="ww-kicker">{kicker}</div> : null}
-        <h1 className="ww-display-title">{title}</h1>
-        {subtitle ? <p className="ww-subtitle">{subtitle}</p> : null}
+        <h1 className="ww-display-title">{renderInlineMarkdown(String(title))}</h1>
+        {subtitle ? <p className="ww-subtitle">{renderInlineMarkdown(String(subtitle))}</p> : null}
         {Array.isArray(pills) && pills.length > 0 ? (
           <div className="ww-meta-row">
             {pills.map((pill: { label: string; value: string }, i: number) => (
@@ -250,7 +356,7 @@ export const webRegistry: ComponentRegistry = {
       >
         {title ? (
           <h3 className="ww-card-head">
-            <span>{title}</span>
+            <span>{renderInlineMarkdown(String(title))}</span>
             <TagBadge tag={tag} tone={tagTone} />
           </h3>
         ) : null}
@@ -301,7 +407,7 @@ export const webRegistry: ComponentRegistry = {
 
   Markdown({ element }: P<any>) {
     return (
-      <div className="ww-card ww-markdown" data-spec-type="Markdown">
+      <div className="ww-markdown" data-spec-type="Markdown">
         {renderMarkdownBlocks(String(element.props?.content ?? ""))}
       </div>
     );
@@ -360,7 +466,7 @@ export const webRegistry: ComponentRegistry = {
             <tr>
               {columns.map((col, i) => (
                 <th key={i} className={col.align === "right" ? "num" : undefined}>
-                  {col.label}
+                  {renderInlineMarkdown(String(col.label ?? ""))}
                 </th>
               ))}
             </tr>
@@ -376,7 +482,7 @@ export const webRegistry: ComponentRegistry = {
                 >
                   {row.cells.map((cell, j) => (
                     <td key={j} className={columns[j]?.align === "right" ? "num" : undefined}>
-                      {cell}
+                      {renderInlineMarkdown(String(cell ?? ""))}
                     </td>
                   ))}
                 </tr>
@@ -798,6 +904,408 @@ export const webRegistry: ComponentRegistry = {
           ))}
           <span className="ww-range">range {formatNumber(min)} – {formatNumber(max)}</span>
         </div>
+      </section>
+    );
+  },
+
+  Figure({ element }: P<any>) {
+    const { title, subtitle, svg = "", caption, tag, tagTone } = element.props || {};
+    const safeSvg = sanitizeSvg(String(svg));
+    return (
+      <figure className="ww-card ww-figure" data-spec-type="Figure">
+        {title || tag ? (
+          <div className="ww-card-head">
+            <span>{title ? renderInlineMarkdown(String(title)) : ""}</span>
+            <TagBadge tag={tag} tone={tagTone} />
+          </div>
+        ) : null}
+        {subtitle ? <p className="ww-card-sub">{renderInlineMarkdown(String(subtitle))}</p> : null}
+        <div className="ww-figure-svg" dangerouslySetInnerHTML={{ __html: safeSvg }} />
+        {caption ? <figcaption className="ww-figure-cap">{renderInlineMarkdown(String(caption))}</figcaption> : null}
+      </figure>
+    );
+  },
+
+  Details({ element, children }: P<any>) {
+    const { summary = "Details", open = false } = element.props || {};
+    return (
+      <details className="ww-details" data-spec-type="Details" open={Boolean(open)}>
+        <summary className="ww-details-summary">{renderInlineMarkdown(String(summary))}</summary>
+        <div className="ww-details-body">{children}</div>
+      </details>
+    );
+  },
+
+  Plot({ element }: P<any>) {
+    const props = (element.props || {}) as PlotProps;
+    const allSeries = props.series || [];
+    const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+    const [tip, setTip] = useState<{ xPct: number; yPct: number; head: string; body: string; color: string } | null>(null);
+
+    const toggleSeries = (id: string) => {
+      setHidden((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      setTip(null);
+    };
+
+    const { lay, placedLabels } = useMemo(() => {
+      const computed = computePlotLayout(props, hidden);
+      const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
+      for (const s of allSeries) {
+        if (hidden.has(s.id)) continue;
+        const kind = s.kind ?? "line+points";
+        if (kind === "bar" || kind === "line") continue;
+        const ax = s.axis ?? "left";
+        s.points.forEach((p, pi) => {
+          if (p.label) labelItems.push({ key: `${s.id}:${pi}`, cx: computed.sx(p.x), cy: computed.sy(p.y, ax), text: p.label });
+        });
+      }
+      const placedIdx = placePlotLabels(labelItems, { L: computed.L, R: computed.R, T: computed.T, B: computed.B });
+      const labels = new Map<string, { x: number; y: number; anchor: "start" | "end"; text: string }>();
+      placedIdx.forEach((pl, i) => labels.set(labelItems[i].key, pl));
+      return { lay: computed, placedLabels: labels };
+    }, [props, hidden, allSeries]);
+    const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
+    const nBars = Math.max(1, barSeriesIds.length);
+    const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
+    const barW = Math.min(44, (catStep * 0.68) / nBars);
+
+    return (
+      <section className="ww-card ww-plot" data-spec-type="Plot">
+        {props.title || props.tag ? (
+          <div className="ww-card-head">
+            <span>{props.title ? renderInlineMarkdown(String(props.title)) : ""}</span>
+            <TagBadge tag={props.tag} tone={props.tagTone} />
+          </div>
+        ) : null}
+        {props.subtitle ? <p className="ww-card-sub">{renderInlineMarkdown(String(props.subtitle))}</p> : null}
+        {allSeries.length > 1 ? (
+          <div className="ww-plot-legend" role="group" aria-label="Toggle series">
+            {allSeries.map((s, si) => {
+              const isHidden = hidden.has(s.id);
+              const col = seriesColor(s, si, false);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`ww-plot-pill${isHidden ? " is-hidden" : ""}`}
+                  aria-pressed={!isHidden}
+                  onClick={() => toggleSeries(s.id)}
+                  title={isHidden ? `Show ${s.name}` : `Hide ${s.name}`}
+                >
+                  <span className="ww-plot-swatch" style={{ background: col }} />
+                  <span>{s.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <div className="ww-plot-svg-wrap" onMouseLeave={() => setTip(null)}>
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={props.title || "Interactive Plot"}>
+            {props.quadrant ? (() => {
+              const qx = Math.max(L, Math.min(R, sx(props.quadrant.x0)));
+              const qy = Math.max(T, Math.min(B, sy(props.quadrant.y0, "left")));
+              return (
+                <g>
+                  <rect x={qx} y={T} width={Math.max(0, R - qx)} height={Math.max(0, qy - T)} fill="var(--teal)" fillOpacity={0.08} />
+                  {props.quadrant.label ? (
+                    <text x={R - 8} y={T + 15} textAnchor="end" fontSize={10.5} fontWeight={600} fill="var(--teal)">
+                      {props.quadrant.label}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })() : null}
+
+            {lay.yTicks.map((tk, i) => (
+              <g key={`yl${i}`}>
+                <line x1={L} y1={tk.pos} x2={R} y2={tk.pos} stroke="var(--svg-grid)" strokeWidth={1} />
+                <text x={L - 8} y={tk.pos + 4} textAnchor="end" fontSize={12} fill="var(--svg-muted)">{tk.label}</text>
+              </g>
+            ))}
+            {lay.xTicks.map((tk, i) => (
+              <g key={`x${i}`}>
+                <line x1={tk.pos} y1={T} x2={tk.pos} y2={B} stroke="var(--svg-grid)" strokeWidth={0.8} />
+                <text x={tk.pos} y={B + 18} textAnchor="middle" fontSize={12} fill="var(--svg-muted)">{tk.label}</text>
+              </g>
+            ))}
+            {lay.yRightTicks.map((tk, i) => (
+              <text key={`yr${i}`} x={R + 8} y={tk.pos + 4} textAnchor="start" fontSize={12} fill="var(--amber)">{tk.label}</text>
+            ))}
+            <line x1={L} y1={B} x2={R} y2={B} stroke="var(--svg-axis)" strokeWidth={1.2} />
+            <line x1={L} y1={T} x2={L} y2={B} stroke="var(--svg-axis)" strokeWidth={1.2} />
+
+            {(props.refLines || []).map((rl, i) => {
+              const col = rl.color || "var(--amber)";
+              const dash = rl.dashed !== false ? "5 4" : undefined;
+              if (rl.axis === "x") {
+                const px = sx(rl.value);
+                return (
+                  <g key={`rl${i}`}>
+                    <line x1={px} y1={T} x2={px} y2={B} stroke={col} strokeWidth={1.4} strokeDasharray={dash} />
+                    {rl.label ? <text x={px - 6} y={B - 8} textAnchor="end" fontSize={11} fontWeight={600} fill={col}>{rl.label}</text> : null}
+                  </g>
+                );
+              }
+              const py = sy(rl.value, "left");
+              return (
+                <g key={`rl${i}`}>
+                  <line x1={L} y1={py} x2={R} y2={py} stroke={col} strokeWidth={1.2} strokeDasharray={dash} />
+                  {rl.label ? <text x={R - 6} y={py - 5} textAnchor="end" fontSize={10} fill={col}>{rl.label}</text> : null}
+                </g>
+              );
+            })}
+
+            {allSeries.map((s, si) => {
+              if (hidden.has(s.id)) return null;
+              const col = seriesColor(s, si, false);
+              const kind = s.kind ?? "line+points";
+              const ax = s.axis ?? "left";
+              if (kind === "bar") {
+                const bi = barSeriesIds.indexOf(s.id);
+                const off = (bi - (nBars - 1) / 2) * (barW + 3);
+                const seriesZeroY = Math.min(B, Math.max(T, sy(0, ax)));
+                return (
+                  <g key={s.id}>
+                    {s.points.map((p, pi) => {
+                      const cx = sx(p.x) + off;
+                      const py = sy(p.y, ax);
+                      const top = Math.min(py, seriesZeroY);
+                      const bh = Math.max(2, Math.abs(seriesZeroY - py));
+                      const body = p.tooltip || `${p.x}: ${formatNumber(p.y)}${ax === "right" ? props.yRightSuffix ?? "" : props.ySuffix ?? ""}`;
+                      const bcol = p.color || col;
+                      return (
+                        <g
+                          key={pi}
+                          style={{ cursor: "pointer" }}
+                          onMouseEnter={() => setTip({ xPct: (cx / W) * 100, yPct: (top / H) * 100, head: `${s.name} · ${p.label || p.x}`, body, color: bcol })}
+                        >
+                          <rect x={cx - barW / 2} y={top} width={barW} height={bh} rx={3} fill={bcol} fillOpacity={0.84} />
+                          {p.yMin !== undefined && p.yMax !== undefined ? (
+                            <g stroke="var(--svg-ink)" strokeWidth={1.6}>
+                              <line x1={cx} y1={sy(p.yMax, ax)} x2={cx} y2={sy(p.yMin, ax)} />
+                              <line x1={cx - 5} y1={sy(p.yMax, ax)} x2={cx + 5} y2={sy(p.yMax, ax)} />
+                              <line x1={cx - 5} y1={sy(p.yMin, ax)} x2={cx + 5} y2={sy(p.yMin, ax)} />
+                            </g>
+                          ) : null}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              }
+              const pathD = kind !== "scatter" && s.points.length >= 2
+                ? s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)},${sy(p.y, ax).toFixed(1)}`).join(" ")
+                : "";
+              return (
+                <g key={s.id}>
+                  {pathD ? (
+                    <path d={pathD} fill="none" stroke={col} strokeWidth={2.2} strokeDasharray={s.dashed ? "6 4" : undefined} />
+                  ) : null}
+                  {kind !== "line" ? s.points.map((p, pi) => {
+                    const cx = sx(p.x);
+                    const cy = sy(p.y, ax);
+                    const rad = p.r ?? (kind === "scatter" ? 5.5 : 4.2);
+                    const body = p.tooltip || `x=${p.x}${props.xSuffix ?? ""}, y=${formatNumber(p.y)}${ax === "right" ? props.yRightSuffix ?? "" : props.ySuffix ?? ""}`;
+                    return (
+                      <g
+                        key={pi}
+                        style={{ cursor: "pointer" }}
+                        onMouseEnter={() => setTip({ xPct: (cx / W) * 100, yPct: (cy / H) * 100, head: p.label ? `${p.label} (${s.name})` : s.name, body, color: col })}
+                      >
+                        <circle cx={cx} cy={cy} r={rad + 5} fill="transparent" />
+                        <circle cx={cx} cy={cy} r={rad} fill={col} stroke="var(--dot-ring)" strokeWidth={1.5} />
+                        {(() => {
+                          const pl = placedLabels.get(`${s.id}:${pi}`);
+                          return pl ? (
+                            <text x={pl.x} y={pl.y} textAnchor={pl.anchor} fontSize={11} fontWeight={600} fill="var(--svg-sub)">{pl.text}</text>
+                          ) : null;
+                        })()}
+                      </g>
+                    );
+                  }) : null}
+                </g>
+              );
+            })}
+
+            {props.xLabel ? (
+              <text x={(L + R) / 2} y={H - 8} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="var(--svg-sub)">{props.xLabel}</text>
+            ) : null}
+            {props.yLabel ? (
+              <text x={16} y={(T + B) / 2} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="var(--svg-sub)" transform={`rotate(-90 16 ${(T + B) / 2})`}>{props.yLabel}</text>
+            ) : null}
+            {props.yRightLabel && lay.hasRight ? (
+              <text x={W - 14} y={(T + B) / 2} textAnchor="middle" fontSize={12} fontWeight={600} fill="var(--amber)" transform={`rotate(90 ${W - 14} ${(T + B) / 2})`}>{props.yRightLabel}</text>
+            ) : null}
+          </svg>
+          {tip ? (
+            <div className="ww-plot-tip" style={{ left: `${Math.max(14, Math.min(86, tip.xPct))}%`, top: `${Math.max(12, tip.yPct)}%` }}>
+              <strong style={{ color: tip.color }}>{tip.head}</strong>
+              {"\n"}
+              {tip.body}
+            </div>
+          ) : null}
+        </div>
+        {props.caption ? <div className="ww-figure-cap">{renderInlineMarkdown(String(props.caption))}</div> : null}
+      </section>
+    );
+  },
+
+  Slider({ element, emit, bindings }: P<any>) {
+    const { label = "Value", min = 0, max = 100, step = 1, unit = "", showSign = false } = element.props || {};
+    const [boundValue, setBoundValue] = useBoundProp<number>(element.props?.value, bindings?.value);
+    const [localValue, setLocalValue] = useState<number>(Number(element.props?.value ?? min));
+    const val = bindings?.value ? Number(boundValue ?? min) : localValue;
+    const sign = showSign && val > 0 ? "+" : "";
+    return (
+      <label className="ww-slider" data-spec-type="Slider">
+        <div className="ww-slider-top">
+          <span>{renderInlineMarkdown(String(label))}</span>
+          <span className="ww-slider-val">{`${sign}${val}${unit}`}</span>
+        </div>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={val}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (bindings?.value) setBoundValue(n);
+            else setLocalValue(n);
+            emit("change");
+          }}
+        />
+      </label>
+    );
+  },
+
+  FlowGraph({ element }: P<any>) {
+    const props = (element.props || {}) as FlowGraphProps & { hyperedge?: { w_e: number; l1: number; l2: number } };
+    const built = props.hyperedge
+      ? buildHyperedgeGadget(Number(props.hyperedge.w_e), Number(props.hyperedge.l1), Number(props.hyperedge.l2))
+      : { nodes: props.nodes || [], edges: props.edges || [] };
+    const { nodes, edges } = built;
+
+    // Track manual node toggles; auto-snap to exact min-cut whenever capacities change unless user clicked a node
+    const capSig = `${props.hyperedge?.w_e ?? ""}|${props.hyperedge?.l1 ?? ""}|${props.hyperedge?.l2 ?? ""}`;
+    const [manualVarInT, setManualVarInT] = useState<Set<string> | null>(null);
+    const [lastSig, setLastSig] = useState<string>(capSig);
+    const [tip, setTip] = useState<{ xPct: number; yPct: number; text: string } | null>(null);
+
+    if (capSig !== lastSig) {
+      setLastSig(capSig);
+      setManualVarInT(null);
+    }
+
+    const opt = solveExactMinCut(nodes, edges);
+    const activeVarsInT = manualVarInT ?? new Set(nodes.filter((n) => n.movable && opt.optInT.has(n.id)).map((n) => n.id));
+    const res = evaluatePartition(nodes, edges, activeVarsInT, opt);
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const vars = nodes.filter((n) => n.movable);
+    const movedVars = vars.filter((v) => res.inT.has(v.id)).map((v) => v.label);
+    const stayedVars = vars.filter((v) => !res.inT.has(v.id)).map((v) => v.label);
+    const isOpt = Math.abs(res.cutCap - res.optCap) < 1e-6;
+    const copyCount = movedVars.length > 0 && stayedVars.length > 0 ? 2 : 1;
+
+    const toggleVar = (id: string) => {
+      const next = new Set(activeVarsInT);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      setManualVarInT(next);
+    };
+
+    return (
+      <section className="ww-card ww-flow" data-spec-type="FlowGraph">
+        {props.title || props.tag || manualVarInT ? (
+          <div className="ww-card-head">
+            <span>{props.title ? renderInlineMarkdown(String(props.title)) : ""}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              {manualVarInT ? (
+                <button type="button" className="ww-btn ww-btn-primary" onClick={() => setManualVarInT(null)}>
+                  Snap to Exact Min-Cut
+                </button>
+              ) : null}
+              <TagBadge tag={props.tag} tone={props.tagTone} />
+            </div>
+          </div>
+        ) : null}
+        <div className="ww-plot-svg-wrap" onMouseLeave={() => setTip(null)}>
+          <svg viewBox="0 0 920 290" role="img" aria-label={props.title || "Flow Graph"}>
+            {edges.map((e, idx) => {
+              const a = byId.get(e.from);
+              const b = byId.get(e.to);
+              if (!a || !b) return null;
+              const isCut = res.cutEdges.has(idx);
+              const isInf = e.cap === "inf";
+              const col = isCut ? "var(--danger)" : isInf ? "var(--svg-axis)" : "var(--blue)";
+              const mx = (a.x + b.x) / 2;
+              const my = (a.y + b.y) / 2 - 7;
+              const lbl = e.label ?? (isInf ? "∞" : String(e.cap));
+              return (
+                <g
+                  key={idx}
+                  style={{ cursor: "pointer" }}
+                  onMouseEnter={() => setTip({ xPct: (mx / 920) * 100, yPct: (my / 290) * 100, text: `${e.from} → ${e.to}: cap ${lbl}${isCut ? " (CUT!)" : ""}` })}
+                >
+                  <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={col} strokeWidth={isCut ? 2.8 : 1.7} strokeDasharray={isCut ? "6 4" : isInf ? "3 4" : undefined} />
+                  <rect x={mx - 26} y={my - 10} width={52} height={17} rx={4} fill="var(--svg-badge)" stroke={col} strokeWidth={0.9} />
+                  <text x={mx} y={my + 2} textAnchor="middle" fontSize={10} fontWeight={700} fill={col}>{lbl}</text>
+                </g>
+              );
+            })}
+            {nodes.map((n) => {
+              const inT = res.inT.has(n.id);
+              const fill = n.role === "source" ? "var(--pill-node-A)" : n.role === "sink" ? "var(--pill-node-T)" : inT ? "var(--teal-bg)" : "var(--blue-bg)";
+              const stroke = n.role === "source" ? "var(--blue)" : n.role === "sink" ? "var(--teal)" : inT ? "var(--teal)" : "var(--blue)";
+              const txt = n.role === "source" || n.role === "sink" ? "#ffffff" : inT ? "var(--teal-ink)" : "var(--blue-ink)";
+              return (
+                <g
+                  key={n.id}
+                  className={n.movable ? "ww-flow-node" : undefined}
+                  onClick={n.movable ? () => toggleVar(n.id) : undefined}
+                  onMouseEnter={() => setTip({ xPct: (n.x / 920) * 100, yPct: ((n.y - 24) / 290) * 100, text: `${n.label} (${inT ? "in T · move to α" : "in S · keep v0"})${n.movable ? " — click to toggle" : ""}` })}
+                >
+                  {n.role === "aux" ? (
+                    <rect x={n.x - 44} y={n.y - 21} width={88} height={42} rx={8} fill={fill} stroke={stroke} strokeWidth={1.8} />
+                  ) : (
+                    <circle cx={n.x} cy={n.y} r={29} fill={fill} stroke={stroke} strokeWidth={2} />
+                  )}
+                  <text x={n.x} y={n.y + (n.sub ? -2 : 4)} textAnchor="middle" fontSize={12} fontWeight={700} fill={txt}>{n.label}</text>
+                  {n.sub ? <text x={n.x} y={n.y + 12} textAnchor="middle" fontSize={9.5} fill={n.role === "source" || n.role === "sink" ? "rgba(255,255,255,0.85)" : "var(--svg-muted)"}>{n.sub}</text> : null}
+                </g>
+              );
+            })}
+          </svg>
+          {tip ? (
+            <div className="ww-plot-tip" style={{ left: `${Math.max(12, Math.min(88, tip.xPct))}%`, top: `${Math.max(14, tip.yPct)}%` }}>
+              {tip.text}
+            </div>
+          ) : null}
+        </div>
+        <div className="ww-flow-metrics">
+          <div className={`ww-flow-pill${isOpt ? " good" : " warn"}`}>
+            <span className="ww-flow-pill-lbl">Cut Capacity</span>
+            <span className="ww-flow-pill-val">{res.cutCap.toFixed(0)} {isOpt ? "· OPTIMAL" : `(opt ${res.optCap.toFixed(0)})`}</span>
+          </div>
+          <div className="ww-flow-pill">
+            <span className="ww-flow-pill-lbl">Stay in S (v₀)</span>
+            <span className="ww-flow-pill-val">{stayedVars.join(", ") || "none"}</span>
+          </div>
+          <div className="ww-flow-pill">
+            <span className="ww-flow-pill-lbl">Move to T (α)</span>
+            <span className="ww-flow-pill-val">{movedVars.join(", ") || "none"}</span>
+          </div>
+          <div className={`ww-flow-pill${copyCount === 1 ? " good" : " warn"}`}>
+            <span className="ww-flow-pill-lbl">Cold Copies</span>
+            <span className="ww-flow-pill-val">{copyCount === 1 ? "1 × w_e" : "2 × w_e (split)"}</span>
+          </div>
+        </div>
+        {props.caption ? <div className="ww-figure-cap">{renderInlineMarkdown(String(props.caption))}</div> : null}
       </section>
     );
   },

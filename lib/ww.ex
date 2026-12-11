@@ -116,10 +116,34 @@ defmodule Ww do
     with :ok <- validate_message(id, to, type, payload, reply_to),
          %Endpoint{} <- Store.get_endpoint(to) || {:error, :recipient_not_found},
          {:ok, message, created?} <- Store.append(id, from, to, type, payload, reply_to) do
-      if created?, do: Mailbox.notify(to)
+      if created? do
+        Mailbox.notify(to)
+        maybe_mirror_canvas_comment(message)
+      end
+
       {:ok, message}
     end
   end
+
+  # Mirror outbound canvas comments back onto the canvas endpoint itself so sibling viewers
+  # (e.g. Web + TUI attached to one canvas) stay synced live and reload full comment history.
+  defp maybe_mirror_canvas_comment(%{type: "canvas.comment.v1", from: from, to: to} = msg)
+       when from != to do
+    case Store.get_endpoint(from) do
+      %Endpoint{metadata: %{"tool" => "canvas"}} ->
+        mirror_id = "#{msg.id}:mirror"
+
+        case Store.append(mirror_id, from, from, "canvas.comment.v1", msg.payload, msg.id) do
+          {:ok, _mirror, true} -> Mailbox.notify(from)
+          _ -> :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp maybe_mirror_canvas_comment(_), do: :ok
 
   @doc false
   def subscribe_as(id, pid \\ self()) when is_pid(pid) do

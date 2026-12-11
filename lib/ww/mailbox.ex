@@ -57,10 +57,23 @@ defmodule Ww.Mailbox do
 
   @impl true
   def init(id) do
-    subscriber = :pg.get_members(:ww, {:endpoint, id}) |> List.first()
-    monitor = if subscriber, do: Process.monitor(subscriber)
+    canvas? = canvas_endpoint?(id)
+    members = :pg.get_members(:ww, {:endpoint, id})
 
-    state = %{id: id, subscriber: subscriber, monitor: monitor, delivered: MapSet.new()}
+    state =
+      if canvas? do
+        subs =
+          Map.new(members, fn pid ->
+            {pid, {Process.monitor(pid), MapSet.new()}}
+          end)
+
+        %{id: id, canvas?: true, subscribers: subs}
+      else
+        subscriber = List.first(members)
+        monitor = if subscriber, do: Process.monitor(subscriber)
+        %{id: id, canvas?: false, subscriber: subscriber, monitor: monitor, delivered: MapSet.new()}
+      end
+
     {:ok, state, {:continue, :restore}}
   end
 
@@ -68,6 +81,18 @@ defmodule Ww.Mailbox do
   def handle_continue(:restore, state), do: {:noreply, deliver_pending(state)}
 
   @impl true
+  def handle_call({:subscribe, pid}, _from, %{canvas?: true} = state) do
+    state =
+      if Map.has_key?(state.subscribers, pid) do
+        state
+      else
+        mon = Process.monitor(pid)
+        %{state | subscribers: Map.put(state.subscribers, pid, {mon, MapSet.new()})}
+      end
+
+    {:reply, :ok, deliver_pending(state)}
+  end
+
   def handle_call({:subscribe, pid}, _from, %{subscriber: pid} = state),
     do: {:reply, :ok, state}
 
@@ -83,11 +108,22 @@ defmodule Ww.Mailbox do
   def handle_cast(:notify, state), do: {:noreply, deliver_pending(state)}
 
   @impl true
+  def handle_info({:DOWN, _monitor, :process, pid, _reason}, %{canvas?: true} = state) do
+    {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
+  end
+
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = state) do
     {:noreply, %{state | subscriber: nil, monitor: nil, delivered: MapSet.new()}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp canvas_endpoint?(id) do
+    case Store.get_endpoint(id) do
+      %{metadata: %{"tool" => "canvas"}} -> true
+      _ -> false
+    end
+  end
 
   defp remove_presence(id, subscriber) do
     if node(subscriber) == node() do
@@ -95,6 +131,33 @@ defmodule Ww.Mailbox do
     else
       :rpc.call(node(subscriber), :pg, :leave, [:ww, {:endpoint, id}, subscriber])
     end
+  end
+
+  defp deliver_pending(%{canvas?: true, subscribers: subs} = state) when map_size(subs) == 0,
+    do: state
+
+  defp deliver_pending(%{canvas?: true} = state) do
+    pending = Store.pending(state.id)
+    pending_ids = MapSet.new(pending, & &1.id)
+
+    subscribers =
+      Map.new(state.subscribers, fn {pid, {mon, seen}} ->
+        seen = MapSet.intersection(seen, pending_ids)
+
+        seen =
+          Enum.reduce(pending, seen, fn message, acc ->
+            if MapSet.member?(acc, message.id) do
+              acc
+            else
+              send(pid, {:ww_message, message})
+              MapSet.put(acc, message.id)
+            end
+          end)
+
+        {pid, {mon, seen}}
+      end)
+
+    %{state | subscribers: subscribers}
   end
 
   defp deliver_pending(%{subscriber: nil} = state), do: state

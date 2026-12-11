@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Spec } from "@json-render/core";
 import { createTestTui } from "@json-render/tui";
+import { createImage } from "tui";
 import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./catalog";
-import { renderMathImage } from "./tui/math";
+import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
+import { computePlotLayout, renderPlotSvg } from "./plot";
+import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
+import { latexToUnicode } from "./tui/text";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
-test("catalog registers all 16 standard TUI components plus 7 custom exploration components", () => {
+test("catalog registers all 16 standard TUI components plus 12 custom exploration components", () => {
   const names = Object.keys(componentDefinitions);
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 28);
   for (const required of [
-    "Header", "Grid", "Callout", "Equation",
+    "Header", "Grid", "Callout", "Equation", "Figure", "Details", "Plot", "Slider", "FlowGraph",
     "Stack", "Text", "Markdown", "Listbox", "Table", "Dialog", "Input", "Textarea",
     "CheckboxGroup", "Tabs", "ScrollArea", "Button", "Meter", "Sparkline", "Chart", "Canvas",
     "Stat", "BarChart", "LineChart",
@@ -22,12 +26,18 @@ test("catalog registers all 16 standard TUI components plus 7 custom exploration
   assert.ok(prompt.includes("Grid"));
   assert.ok(prompt.includes("Callout"));
   assert.ok(prompt.includes("Equation"));
+  assert.ok(prompt.includes("Figure"));
+  assert.ok(prompt.includes("Details"));
   assert.ok(prompt.includes("Stat"));
   assert.ok(prompt.includes("BarChart"));
   assert.ok(prompt.includes("LineChart"));
   assert.ok(prompt.includes("canvasAction"));
   const raster = renderMathImage("S(w) = \\lambda \\cdot \\frac{M_w}{L} - Q_w^2", { maxWidthPx: 400 });
   assert.ok(raster && raster.image.width > 0 && raster.image.height > 0 && raster.widthEx > 0, "MathJax + resvg renders equation to RGBA image");
+  const underbrace = renderMathImage("\\underbrace{a + b}_{\\text{nested svg}} + s \\xrightarrow{w_e} t", { maxWidthPx: 600 });
+  assert.ok(underbrace && underbrace.image.width > 0 && underbrace.image.height > 0, "Nested stretchy <svg> in \\underbrace and \\xrightarrow does not truncate");
+  const svgRaster = renderSvgImage('<svg viewBox="0 0 240 80" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="232" height="72" rx="6" fill="#f0fdfa" stroke="#0f766e"/><text x="120" y="44" text-anchor="middle" font-size="14" fill="#18181b">Delphi</text></svg>', { maxWidthPx: 480 });
+  assert.ok(svgRaster && svgRaster.image.width > 0 && svgRaster.image.height > 0 && svgRaster.aspect > 2.5, "resvg rasterizes SVG figure with text to RGBA image");
 });
 
 test("panelsToSpec converts all 5 legacy panel kinds into a valid Spec", () => {
@@ -268,4 +278,200 @@ test("wrapWithChrome renders clickable 1-row footer, element pick overlay, Compo
   const composerPopup = tui.screen().join("\n");
   assert.ok(composerPopup.includes("Comment to agent"));
   assert.ok(composerPopup.includes("<Stat#s1> · Errors"));
+});
+
+test("Plot supports clickable legend toggling and dashed X/Y crosshair hover", () => {
+  const spec = {
+    root: "p1",
+    elements: {
+      p1: {
+        type: "Plot",
+        props: {
+          title: "Latency Frontier",
+          xSuffix: "%",
+          ySuffix: "pp",
+          series: [
+            { id: "a", name: "Baseline", points: [{ x: 20, y: 1.0, tooltip: "Base 20%" }, { x: 60, y: 2.0, tooltip: "Base 60%" }] },
+            { id: "b", name: "Lookahead", points: [{ x: 30, y: 1.5, tooltip: "Look 30%" }, { x: 70, y: 2.5, tooltip: "Look 70%" }] },
+          ],
+        },
+        children: [],
+      },
+    },
+  };
+  const tui = createTestTui({ spec, components: wwTuiComponents, columns: 100, rows: 22, mouse: true });
+  const init = tui.screen();
+  const legRow = init.findIndex((l) => l.includes("● Baseline"));
+  assert.ok(legRow >= 0, "interactive legend pills rendered");
+  const legCol = init[legRow].indexOf("● Baseline");
+  tui.click(legCol + 1, legRow);
+  tui.settle();
+  assert.ok(tui.screen()[legRow].includes("○ Baseline"), "clicking legend pill hides series");
+  assert.ok(tui.screen()[legRow].includes("[Reset]"), "Reset pill appears when a series is hidden");
+
+  // Hover across plot area triggers dashed crosshair reticle
+  let hit = false;
+  for (let x = 15; x <= 90 && !hit; x += 5) {
+    for (let y = 4; y <= 18 && !hit; y += 2) {
+      tui.tui.input(`\x1b[<35;${x};${y}M`);
+      tui.settle();
+      const s = tui.screen().join("\n");
+      if (s.includes("◎") && s.includes("┄") && s.includes("┆")) hit = true;
+    }
+  }
+  assert.ok(hit, "mouse move renders crosshair reticle ◎ with ┄ and ┆ guide lines");
+});
+
+test("single-child bordered Stack cards and narrow Headers wrap without clipping, and overlays avoid focus recursion", () => {
+  const spec = {
+    root: "root",
+    elements: {
+      root: { type: "Stack", props: { direction: "vertical", gap: 0 }, children: ["hdr", "grid", "p1"] },
+      hdr: {
+        type: "Header",
+        props: {
+          kicker: "STUDY",
+          title: "Long Title That Wraps Cleanly On Narrow Panes",
+          subtitle: "Detailed subtitle explaining multi-line wrapping behavior.",
+          pills: [{ label: "A", value: "first-pill" }, { label: "B", value: "second-pill" }, { label: "C", value: "last-pill" }],
+          size: 5,
+        },
+        children: [],
+      },
+      grid: { type: "Grid", props: { columns: 2, gap: 1 }, children: ["c1", "c2"] },
+      c1: { type: "Stack", props: { direction: "vertical", border: "rounded", padding: 1, title: "X-Axis" }, children: ["m1"] },
+      c2: { type: "Stack", props: { direction: "vertical", border: "rounded", padding: 1, title: "Y-Axis" }, children: ["m2"] },
+      m1: { type: "Markdown", props: { content: "Imbalance cut percentage." }, children: [] },
+      m2: { type: "Markdown", props: { content: "Hit rate saved in points." }, children: [] },
+      p1: { type: "Details", props: { summary: "More info" }, children: [] },
+    },
+  };
+  const comments = [{ id: "c1", target: "m1", text: "Check card", region: { x: 0, y: 0.75, width: 0.5, height: 0.15 }, replies: ["Verified"] }];
+  const wrapped = wrapWithChrome(spec, { title: "Narrow", status: "live", comments });
+  const tui = createTestTui({ spec: wrapped, components: wwTuiComponents, columns: 72, rows: 24, mouse: true });
+  let picked: DraftSelection | null = null;
+  const bridge: TuiInteractionBridge = {
+    mode: null, hoveredKey: null, dragStart: null, dragCurrent: null,
+    bodyRect: { x: 0, y: 0, columns: 72, rows: 23 }, hits: [], comments, draft: null,
+    onSetMode: (m) => { bridge.mode = m; if (m) tui.tui.frame.focused = "__ww_overlay/surface"; tui.tui.frame.redraw(); },
+    onToggleComments: () => {
+      const next = !tui.session.getValue("/__wwCommentsOpen");
+      tui.session.setValue("/__wwCommentsOpen", next);
+      if (next) tui.tui.frame.focused = "__ww_comments_modal/surface";
+      tui.tui.frame.redraw();
+    },
+    onPickComplete: (d) => { picked = d; bridge.mode = null; tui.tui.frame.redraw(); },
+    onQuit: () => {},
+  };
+  attachBridge(tui.session, bridge);
+  tui.tui.frame.redraw();
+  tui.settle();
+
+  const screen = tui.screen().join("\n");
+  assert.ok(screen.includes("last-pill"), "narrow Header wraps pills instead of clipping");
+  assert.ok(screen.includes("Imbalance cut"), "single-child bordered Stack card renders Markdown content");
+  assert.ok(screen.includes("Hit rate saved"), "second bordered Stack card renders Markdown content");
+
+  // Focus Details widget first, then enter Area (`c`) -> Enter selects whole viewport without hanging
+  const detHit = bridge.hits.find((h) => h.key === "p1");
+  if (detHit) tui.click(detHit.rect.x + 1, detHit.rect.y);
+  tui.settle();
+
+  bridge.onSetMode("area");
+  tui.settle();
+  tui.press("enter");
+  tui.settle();
+  assert.ok(picked !== null && (picked as DraftSelection).region.width === 1 && (picked as DraftSelection).region.height === 1);
+
+  // Comments modal Enter -> Full View -> Esc -> Preview -> Esc -> Closed
+  bridge.onToggleComments();
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("PREVIEW"));
+  tui.press("enter");
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("FULL THREAD"));
+  tui.press("escape");
+  tui.settle();
+  assert.ok(tui.screen().join("\n").includes("PREVIEW"));
+  tui.press("escape");
+  tui.settle();
+  assert.equal(tui.session.getValue("/__wwCommentsOpen"), false);
+});
+
+test("flow.ts min-cut solver, plot.ts edge cases, Slider fractional step, and Kitty VRAM LRU eviction", () => {
+  // 1) Hyperedge gadget + generic non-movable intermediate node s -> x -> t
+  const gadget = buildHyperedgeGadget(120, 70, -15);
+  const gOpt = solveExactMinCut(gadget.nodes, gadget.edges);
+  assert.ok(Number.isFinite(gOpt.optCap) && gOpt.optCap > 0);
+
+  const sxtNodes = [
+    { id: "s", label: "s", role: "source" as const, x: 0, y: 0 },
+    { id: "x", label: "x", role: "var" as const, movable: false, x: 100, y: 0 },
+    { id: "t", label: "t", role: "sink" as const, x: 200, y: 0 },
+  ];
+  const sxtEdges = [
+    { from: "s", to: "x", cap: 1 },
+    { from: "x", to: "t", cap: 5 },
+  ];
+  const sxtOpt = solveExactMinCut(sxtNodes, sxtEdges);
+  assert.equal(sxtOpt.optCap, 1);
+  const sxtEval = evaluatePartition(sxtNodes, sxtEdges, new Set(), sxtOpt);
+  assert.equal(sxtEval.cutCap, 1, "evaluatePartition must optimize non-movable intermediate node x to match optCap=1");
+
+  // 2) Plot edge cases: empty series, single point, narrow sub-decade log10 range, and right-axis bar zeroY
+  const emptyLay = computePlotLayout({ series: [] });
+  assert.ok(emptyLay.xTicks.length >= 2 && emptyLay.yTicks.length >= 2);
+  const narrowLog = computePlotLayout({ xScale: "log10", series: [{ id: "s", name: "S", points: [{ x: 20, y: 1 }, { x: 80, y: 2 }] }] });
+  assert.ok(narrowLog.xTicks.length >= 2, "sub-decade log10 plot must produce fallback xTicks");
+  const dualSvg = renderPlotSvg({
+    series: [
+      { id: "l", name: "Left", kind: "line", points: [{ x: "A", y: -10 }, { x: "B", y: 10 }] },
+      { id: "r", name: "Right", kind: "bar", axis: "right", points: [{ x: "A", y: 50 }, { x: "B", y: 100 }] },
+    ],
+    xScale: "category",
+  });
+  assert.ok(dualSvg.includes("<rect"), "dual-axis bar chart renders SVG cleanly");
+
+  // 3) Malformed Plot without series does not crash
+  const badPlot = createTestTui({
+    spec: { root: "p", elements: { p: { type: "Plot", props: { title: "Empty" }, children: [] } } },
+    components: wwTuiComponents,
+    columns: 60,
+    rows: 10,
+  });
+  assert.ok(badPlot.screen().join("\n").includes("(no data)"));
+
+  // 4) Fractional Slider step works (< 1)
+  const slTui = createTestTui({
+    spec: {
+      root: "s",
+      state: { v: 0.2 },
+      elements: { s: { type: "Slider", props: { label: "Alpha", min: 0, max: 1, step: 0.05, value: { $bindState: "/v" } }, children: [] } },
+    },
+    components: wwTuiComponents,
+    columns: 60,
+    rows: 4,
+  });
+  slTui.press("right");
+  slTui.settle();
+  assert.equal(slTui.session.getValue("/v"), 0.25, "fractional Slider step 0.05 must advance 0.2 -> 0.25");
+
+  // 5) Word boundaries in latexToUnicode don't corrupt \left or \int
+  assert.equal(latexToUnicode("$\\left(x \\leq y\\right)$"), "\\left(x ≤ y\\right)");
+  assert.equal(latexToUnicode("$\\int f \\in S$"), "\\int f ∈ S");
+
+  // 6) Kitty VRAM LRU emits uppercase d=I to free stored terminal image data and re-transmits on scroll-back
+  const dummyPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const realFrame = slTui.tui.frame as typeof slTui.tui.frame & { graphics?: boolean; graphicsOut?: string[] };
+  realFrame.graphics = true;
+  realFrame.graphicsOut = [];
+  const rect = { x: 0, y: 0, columns: 4, rows: 2 };
+  // Each 2000x2000 image accounts for 16MB -> 4 images exceed 48MB VRAM cap, forcing eviction of img 0!
+  const imgs = Array.from({ length: 4 }, () => createImage(new Uint8Array(4), 2000, 2000));
+  for (const im of imgs) drawCachedImage(realFrame, rect, im, dummyPng);
+  const evicted = realFrame.graphicsOut.some((s) => s.includes("a=d,d=I,"));
+  assert.ok(evicted, "Kitty LRU must emit uppercase d=I eviction to free terminal VRAM");
+  const beforeResend = realFrame.graphicsOut.length;
+  drawCachedImage(realFrame, rect, imgs[0], dummyPng);
+  assert.ok(realFrame.graphicsOut.slice(beforeResend).some((s) => s.includes("a=t,f=100,")), "Evicted image must re-transmit on scroll-back");
 });
