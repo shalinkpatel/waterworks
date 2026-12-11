@@ -467,8 +467,8 @@ test("flow.ts min-cut solver, plot.ts edge cases, Slider fractional step, and Ki
   realFrame.graphics = true;
   realFrame.graphicsOut = [];
   const rect = { x: 0, y: 0, columns: 4, rows: 2 };
-  // Each 2000x2000 image accounts for 16MB -> 4 images exceed 48MB VRAM cap, forcing eviction of img 0!
-  const imgs = Array.from({ length: 4 }, () => createImage(new Uint8Array(4), 2000, 2000));
+  // Each 2000x2000 image accounts for 16MB -> 5 images (80MB) exceed 72MB VRAM cap, forcing eviction of img 0!
+  const imgs = Array.from({ length: 5 }, () => createImage(new Uint8Array(4), 2000, 2000));
   for (const im of imgs) drawCachedImage(realFrame, rect, im, dummyPng);
   const evicted = realFrame.graphicsOut.some((s) => s.includes("a=d,d=I,"));
   assert.ok(evicted, "Kitty LRU must emit uppercase d=I eviction to free terminal VRAM");

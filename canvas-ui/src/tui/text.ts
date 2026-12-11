@@ -263,7 +263,7 @@ export function drawInlineMathLine(
     const raster = renderMathImage(latex, {
       display: false,
       color: getTuiPalette().mathColor,
-      maxWidthPx: 960,
+      maxWidthPx: 1440,
     });
     if (raster && remaining >= 1) {
       const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
@@ -300,7 +300,7 @@ export function measureEquationRows(latex: string, innerCols: number): number {
   const key = `${innerCols}\0${latex}`;
   const hit = lruGet(eqRowsCache, key);
   if (hit !== undefined) return hit;
-  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 2600 });
+  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 3800 });
   if (!raster) return 2;
   const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
   const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));

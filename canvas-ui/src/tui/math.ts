@@ -115,7 +115,7 @@ export function renderMathImage(
   if (!trimmed) return null;
   const display = opts.display ?? true;
   const color = opts.color ?? getTuiPalette().mathColor;
-  const maxWidthPx = Math.max(160, Math.min(3200, Math.round(opts.maxWidthPx ?? 1600)));
+  const maxWidthPx = Math.max(160, Math.min(4400, Math.round(opts.maxWidthPx ?? 2400)));
   const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
   if (imageCache.has(key)) {
     const hit = imageCache.get(key) ?? null;
@@ -146,7 +146,7 @@ export function renderMathImage(
     const { svg, widthEx, heightEx } = normalized;
     const { Resvg } = getResvg();
     const resvg = new Resvg(svg, {
-      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(48, Math.round(widthEx * 56))) },
+      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(48, Math.round(widthEx * 84))) },
       font: { loadSystemFonts: false },
     });
     const rendered = resvg.render();
@@ -176,8 +176,8 @@ export interface SvgRaster {
 
 const svgCache = new Map<string, { raster: SvgRaster | null; bytes: number }>();
 const MAX_SVG_CACHE = 128;
-const MAX_SVG_CACHE_BYTES = 128 * 1024 * 1024;
-const MAX_SVG_HEIGHT_PX = 3600;
+const MAX_SVG_CACHE_BYTES = 192 * 1024 * 1024;
+const MAX_SVG_HEIGHT_PX = 4400;
 let svgCacheBytes = 0;
 
 /**
@@ -190,7 +190,7 @@ export function renderSvgImage(
   const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
   if (!m) return null;
   const pal = getTuiPalette();
-  const maxWidthPx = Math.max(320, Math.min(3600, Math.round(opts.maxWidthPx ?? 2400)));
+  const maxWidthPx = Math.max(320, Math.min(4400, Math.round(opts.maxWidthPx ?? 3200)));
   let svg = m[0]
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
@@ -252,7 +252,7 @@ export function renderSvgImage(
 const KITTY_CHUNK = 4096;
 // Keep terminal GPU texture footprint strictly below any terminal's Kitty quota (~128-320MB)
 // so the terminal never silently evicts earlier images behind JS's back when scrolling down & up.
-const MAX_TERMINAL_IMG_BYTES = 48 * 1024 * 1024;
+const MAX_TERMINAL_IMG_BYTES = 72 * 1024 * 1024;
 const MAX_TERMINAL_IMG_COUNT = 180;
 const terminalResident = new Map<number, { img: Image & { id: number; sent: boolean; columns: number; rows: number }; bytes: number }>();
 const kittyWireCache = new WeakMap<Image, string>();
