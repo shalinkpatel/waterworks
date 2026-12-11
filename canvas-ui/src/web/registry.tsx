@@ -1130,6 +1130,11 @@ export const webRegistry: ComponentRegistry = {
     const activeVarsInT = manualVarInT ?? new Set(nodes.filter((n) => n.movable && opt.optInT.has(n.id)).map((n) => n.id));
     const res = evaluatePartition(nodes, edges, activeVarsInT);
     const byId = new Map(nodes.map((n) => [n.id, n]));
+    const vars = nodes.filter((n) => n.movable);
+    const movedVars = vars.filter((v) => res.inT.has(v.id)).map((v) => v.label);
+    const stayedVars = vars.filter((v) => !res.inT.has(v.id)).map((v) => v.label);
+    const isOpt = Math.abs(res.cutCap - res.optCap) < 1e-6;
+    const copyCount = movedVars.length > 0 && stayedVars.length > 0 ? 2 : 1;
 
     const toggleVar = (id: string) => {
       const next = new Set(activeVarsInT);
@@ -1140,18 +1145,19 @@ export const webRegistry: ComponentRegistry = {
 
     return (
       <section className="ww-card ww-flow" data-spec-type="FlowGraph">
-        {props.title || props.tag ? (
+        {props.title || props.tag || manualVarInT ? (
           <div className="ww-card-head">
             <span>{props.title ? renderInlineMarkdown(String(props.title)) : ""}</span>
-            <TagBadge tag={props.tag} tone={props.tagTone} />
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              {manualVarInT ? (
+                <button type="button" className="ww-btn ww-btn-primary" onClick={() => setManualVarInT(null)}>
+                  Snap to Exact Min-Cut
+                </button>
+              ) : null}
+              <TagBadge tag={props.tag} tone={props.tagTone} />
+            </div>
           </div>
         ) : null}
-        <div className="ww-flow-bar">
-          <span className="ww-flow-summary">{res.summary}</span>
-          <button type="button" className="ww-btn ww-btn-primary" onClick={() => setManualVarInT(null)}>
-            Solve Exact Min-Cut
-          </button>
-        </div>
         <div className="ww-plot-svg-wrap" onMouseLeave={() => setTip(null)}>
           <svg viewBox="0 0 920 290" role="img" aria-label={props.title || "Flow Graph"}>
             {edges.map((e, idx) => {
@@ -1191,10 +1197,10 @@ export const webRegistry: ComponentRegistry = {
                   {n.role === "aux" ? (
                     <rect x={n.x - 44} y={n.y - 21} width={88} height={42} rx={8} fill={fill} stroke={stroke} strokeWidth={1.8} />
                   ) : (
-                    <circle cx={n.x} cy={n.y} r={25} fill={fill} stroke={stroke} strokeWidth={2} />
+                    <circle cx={n.x} cy={n.y} r={29} fill={fill} stroke={stroke} strokeWidth={2} />
                   )}
                   <text x={n.x} y={n.y + (n.sub ? -2 : 4)} textAnchor="middle" fontSize={12} fontWeight={700} fill={txt}>{n.label}</text>
-                  {n.sub ? <text x={n.x} y={n.y + 12} textAnchor="middle" fontSize={9.5} fill="var(--svg-muted)">{n.sub}</text> : null}
+                  {n.sub ? <text x={n.x} y={n.y + 12} textAnchor="middle" fontSize={9.5} fill={n.role === "source" || n.role === "sink" ? "rgba(255,255,255,0.85)" : "var(--svg-muted)"}>{n.sub}</text> : null}
                 </g>
               );
             })}
@@ -1204,6 +1210,24 @@ export const webRegistry: ComponentRegistry = {
               {tip.text}
             </div>
           ) : null}
+        </div>
+        <div className="ww-flow-metrics">
+          <div className={`ww-flow-pill${isOpt ? " good" : " warn"}`}>
+            <span className="ww-flow-pill-lbl">Cut Capacity</span>
+            <span className="ww-flow-pill-val">{res.cutCap.toFixed(0)} {isOpt ? "· OPTIMAL" : `(opt ${res.optCap.toFixed(0)})`}</span>
+          </div>
+          <div className="ww-flow-pill">
+            <span className="ww-flow-pill-lbl">Stay in S (v₀)</span>
+            <span className="ww-flow-pill-val">{stayedVars.join(", ") || "none"}</span>
+          </div>
+          <div className="ww-flow-pill">
+            <span className="ww-flow-pill-lbl">Move to T (α)</span>
+            <span className="ww-flow-pill-val">{movedVars.join(", ") || "none"}</span>
+          </div>
+          <div className={`ww-flow-pill${copyCount === 1 ? " good" : " warn"}`}>
+            <span className="ww-flow-pill-lbl">Cold Copies</span>
+            <span className="ww-flow-pill-val">{copyCount === 1 ? "1 × w_e" : "2 × w_e (split)"}</span>
+          </div>
         </div>
         {props.caption ? <div className="ww-figure-cap">{renderInlineMarkdown(String(props.caption))}</div> : null}
       </section>

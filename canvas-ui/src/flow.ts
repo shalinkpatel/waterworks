@@ -167,9 +167,9 @@ export function renderFlowGraphSvg(props: FlowGraphProps): string {
     const stroke = n.role === "source" ? "var(--blue)" : n.role === "sink" ? "var(--teal)" : inT ? "var(--teal)" : "var(--blue)";
     const txt = n.role === "source" || n.role === "sink" ? "#ffffff" : inT ? "var(--teal-ink)" : "var(--blue-ink)";
     if (n.role === "aux") {
-      out.push(`<rect x="${n.x - 42}" y="${n.y - 20}" width="84" height="40" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      out.push(`<rect x="${n.x - 44}" y="${n.y - 21}" width="88" height="42" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
     } else {
-      out.push(`<circle cx="${n.x}" cy="${n.y}" r="24" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
+      out.push(`<circle cx="${n.x}" cy="${n.y}" r="29" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
     }
     out.push(`<text x="${n.x}" y="${n.y + (n.sub ? -2 : 4)}" text-anchor="middle" font-size="12" font-weight="700" fill="${txt}">${esc(n.label)}</text>`);
     if (n.sub) out.push(`<text x="${n.x}" y="${n.y + 12}" text-anchor="middle" font-size="9.5" fill="var(--svg-muted)">${esc(n.sub)}</text>`);
@@ -182,12 +182,12 @@ export function renderFlowGraphSvg(props: FlowGraphProps): string {
 /** Convenience builder for the 3-user shared-hyperedge alpha-expansion gadget parameterized by (w_e, l1, l2). */
 export function buildHyperedgeGadget(w_e: number, l1: number, l2: number): { nodes: FlowNode[]; edges: FlowEdge[] } {
   const nodes: FlowNode[] = [
-    { id: "s",  label: "s",  sub: "keep v0", x: 70,  y: 145, role: "source" },
+    { id: "s",  label: "s",  sub: "keep v₀", x: 70,  y: 145, role: "source" },
     { id: "ae", label: "a_e", sub: "aux α",  x: 245, y: 65,  role: "aux" },
-    { id: "u1", label: "u1", sub: l1 >= 0 ? `relief +${l1}` : `cost ${l1}`, x: 460, y: 58,  role: "var", movable: true },
-    { id: "u2", label: "u2", sub: l2 >= 0 ? `relief +${l2}` : `cost ${l2}`, x: 460, y: 145, role: "var", movable: true },
-    { id: "u3", label: "u3", sub: l2 >= 0 ? `relief +${l2}` : `cost ${l2}`, x: 460, y: 232, role: "var", movable: true },
-    { id: "bv", label: "b_e,v", sub: "aux v0", x: 675, y: 225, role: "aux" },
+    { id: "u1", label: "u₁", sub: l1 >= 0 ? `Δ+${l1}` : `Δ${l1}`, x: 460, y: 58,  role: "var", movable: true },
+    { id: "u2", label: "u₂", sub: l2 >= 0 ? `Δ+${l2}` : `Δ${l2}`, x: 460, y: 145, role: "var", movable: true },
+    { id: "u3", label: "u₃", sub: l2 >= 0 ? `Δ+${l2}` : `Δ${l2}`, x: 460, y: 232, role: "var", movable: true },
+    { id: "bv", label: "b_e,v", sub: "aux v₀", x: 675, y: 225, role: "aux" },
     { id: "t",  label: "t",  sub: "move α",  x: 850, y: 145, role: "sink" },
   ];
   const edges: FlowEdge[] = [
