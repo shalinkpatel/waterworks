@@ -69,6 +69,10 @@ export interface CommentEntry {
   region: Region;
   replies: string[];
   cleared?: boolean;
+  /** Element key to pin the comment marker to across TUI scrolls. */
+  anchorKey?: string;
+  /** Scroll index at which an area comment was placed. */
+  scrollIdx?: number;
 }
 
 export interface DraftSelection {
@@ -571,8 +575,7 @@ const Equation = (ctx: ComponentRenderContext) => {
     maxWidthPx: inner.columns * 18,
   });
   if (raster && remainingTotal >= 1) {
-    // Keep display equations at a consistent size regardless of whether a card has a note line.
-    const naturalRows = Math.max(2, Math.min(4, Math.round(raster.heightEx * 0.5)));
+    const naturalRows = Math.max(3, Math.min(5, Math.round(raster.heightEx * 0.65)));
     const imgRows = Math.min(remainingTotal, naturalRows);
     const imgCols = Math.min(inner.columns, Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * imgRows * 2.0)));
     drawImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image);
@@ -1189,6 +1192,7 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
   const estimateRows = estimateNodeRows;
 
   let scrollLabel = "";
+  let curScrollIdx = 0;
   if (body) {
     // Unwrap ChromeHost's single-child `__ww_body` wrapper to inspect the user's root Stack.
     const rootNode =
@@ -1210,6 +1214,7 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
       const maxIdx = Math.max(0, items.length - 1);
       const rawIdx = Number(ctx.session.getValue("/__wwScrollIdx") ?? 0);
       const scrollIdx = Math.max(0, Math.min(maxIdx, Number.isFinite(rawIdx) ? Math.floor(rawIdx) : 0));
+      curScrollIdx = scrollIdx;
       if (Number(ctx.session.getValue("/__wwScrollMax") ?? -1) !== maxIdx) {
         ctx.session.setValue("/__wwScrollMax", maxIdx);
       }
@@ -1229,10 +1234,17 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
     }
   }
 
-  // Draw thatched bounding boxes + numbered badges for placed active comments
+  // Draw thatched bounding boxes + numbered badges pinned to their content element / scroll position
   if (bridge && bridge.comments.length > 0) {
     bridge.comments.forEach((c, idx) => {
       if (c.cleared) return;
+      if (c.anchorKey) {
+        const hit = bridge.hits.find((h) => h.key === c.anchorKey);
+        if (!hit) return; // anchored content is currently scrolled off-screen
+        drawRegionBox(ctx.frame, hit.rect, bodyRect, { border: "rounded", hatch: true, badge: `#${idx + 1}` });
+        return;
+      }
+      if (c.scrollIdx !== undefined && c.scrollIdx !== curScrollIdx) return;
       const r = regionToRect(c.region, bodyRect);
       drawRegionBox(ctx.frame, r, bodyRect, { border: "rounded", hatch: true, badge: `#${idx + 1}` });
     });

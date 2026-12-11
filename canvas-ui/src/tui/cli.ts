@@ -285,7 +285,12 @@ async function main() {
           id,
         );
         const anchor = draft.element?.id || draft.panels.map((p) => p.id).join(", ") || "area";
-        comments = [...comments, { id, target: anchor, text: textVal, region: draft.region, replies: [] }];
+        const anchorKey = draft.element?.id || (draft.panels.length === 1 ? draft.panels[0].id : undefined);
+        const scrollIdx = Number(ctx.state.__wwScrollIdx ?? 0);
+        comments = [
+          ...comments,
+          { id, target: anchor, text: textVal, region: draft.region, replies: [], anchorKey, scrollIdx },
+        ];
         bridge.comments = comments;
         refresh();
       },

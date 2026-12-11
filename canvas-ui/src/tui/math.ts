@@ -85,8 +85,8 @@ function padDisplayViewBox(svg: string, widthEx: number, heightEx: number): { sv
   const parts = vb[1].trim().split(/\s+/).map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return { svg, widthEx, heightEx };
   const [vx, vy, vw, vh] = parts;
-  const padY = vh * 0.22;
-  const padX = vw * 0.03;
+  const padY = vh * 0.10;
+  const padX = vw * 0.02;
   const newVh = vh + padY * 2;
   const newVw = vw + padX * 2;
   const scaleY = newVh / vh;
@@ -127,15 +127,15 @@ export function renderMathImage(
     const rawSvg = match[0].replace(/currentColor/g, color);
     const rawWidthEx = parseEx(rawSvg, "width") || 12;
     const rawHeightEx = parseEx(rawSvg, "height") || 3;
-    // Pad inline SVG viewBox to a uniform minimum ex-height so short symbols (\lambda, Q_w, h)
-    // don't zoom up to fill the full terminal row height; add breathing room around display equations.
+    // Pad inline SVG viewBox to 2.15ex so short symbols match terminal x-height without shrinking glyphs;
+    // add gentle breathing room around display equations.
     const normalized = display
       ? padDisplayViewBox(rawSvg, rawWidthEx, rawHeightEx)
-      : normalizeInlineViewBox(rawSvg, rawWidthEx, rawHeightEx, 3.0);
+      : normalizeInlineViewBox(rawSvg, rawWidthEx, rawHeightEx, 2.15);
     const { svg, widthEx, heightEx } = normalized;
     const { Resvg } = getResvg();
     const resvg = new Resvg(svg, {
-      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(24, Math.round(widthEx * 24))) },
+      fitTo: { mode: "width", value: Math.min(maxWidthPx, Math.max(32, Math.round(widthEx * 32))) },
       font: { loadSystemFonts: false },
     });
     const rendered = resvg.render();
