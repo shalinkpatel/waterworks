@@ -953,17 +953,17 @@ export const webRegistry: ComponentRegistry = {
             {lay.yTicks.map((tk, i) => (
               <g key={`yl${i}`}>
                 <line x1={L} y1={tk.pos} x2={R} y2={tk.pos} stroke="var(--svg-grid)" strokeWidth={1} />
-                <text x={L - 8} y={tk.pos + 3.5} textAnchor="end" fontSize={10.5} fill="var(--svg-muted)">{tk.label}</text>
+                <text x={L - 8} y={tk.pos + 4} textAnchor="end" fontSize={12} fill="var(--svg-muted)">{tk.label}</text>
               </g>
             ))}
             {lay.xTicks.map((tk, i) => (
               <g key={`x${i}`}>
                 <line x1={tk.pos} y1={T} x2={tk.pos} y2={B} stroke="var(--svg-grid)" strokeWidth={0.8} />
-                <text x={tk.pos} y={B + 16} textAnchor="middle" fontSize={10.5} fill="var(--svg-muted)">{tk.label}</text>
+                <text x={tk.pos} y={B + 18} textAnchor="middle" fontSize={12} fill="var(--svg-muted)">{tk.label}</text>
               </g>
             ))}
             {lay.yRightTicks.map((tk, i) => (
-              <text key={`yr${i}`} x={R + 8} y={tk.pos + 3.5} textAnchor="start" fontSize={10.5} fill="var(--amber)">{tk.label}</text>
+              <text key={`yr${i}`} x={R + 8} y={tk.pos + 4} textAnchor="start" fontSize={12} fill="var(--amber)">{tk.label}</text>
             ))}
             <line x1={L} y1={B} x2={R} y2={B} stroke="var(--svg-axis)" strokeWidth={1.2} />
             <line x1={L} y1={T} x2={L} y2={B} stroke="var(--svg-axis)" strokeWidth={1.2} />
@@ -1005,13 +1005,14 @@ export const webRegistry: ComponentRegistry = {
                       const top = Math.min(py, zeroY);
                       const bh = Math.max(2, Math.abs(zeroY - py));
                       const body = p.tooltip || `${p.x}: ${formatNumber(p.y)}${ax === "right" ? props.yRightSuffix ?? "" : props.ySuffix ?? ""}`;
+                      const bcol = p.color || col;
                       return (
                         <g
                           key={pi}
                           style={{ cursor: "pointer" }}
-                          onMouseEnter={() => setTip({ xPct: (cx / W) * 100, yPct: (top / H) * 100, head: `${s.name} · ${p.label || p.x}`, body, color: col })}
+                          onMouseEnter={() => setTip({ xPct: (cx / W) * 100, yPct: (top / H) * 100, head: `${s.name} · ${p.label || p.x}`, body, color: bcol })}
                         >
-                          <rect x={cx - barW / 2} y={top} width={barW} height={bh} rx={3} fill={col} fillOpacity={0.82} />
+                          <rect x={cx - barW / 2} y={top} width={barW} height={bh} rx={3} fill={bcol} fillOpacity={0.84} />
                           {p.yMin !== undefined && p.yMax !== undefined ? (
                             <g stroke="var(--svg-ink)" strokeWidth={1.6}>
                               <line x1={cx} y1={sy(p.yMax, ax)} x2={cx} y2={sy(p.yMin, ax)} />
@@ -1047,7 +1048,7 @@ export const webRegistry: ComponentRegistry = {
                         <circle cx={cx} cy={cy} r={rad + 5} fill="transparent" />
                         <circle cx={cx} cy={cy} r={rad} fill={col} stroke="var(--dot-ring)" strokeWidth={1.5} />
                         {p.label ? (
-                          <text x={cx + 7} y={cy - 6} fontSize={9.5} fontWeight={600} fill="var(--svg-sub)">{p.label}</text>
+                          <text x={cx + 7} y={cy - 7} fontSize={11} fontWeight={600} fill="var(--svg-sub)">{p.label}</text>
                         ) : null}
                       </g>
                     );
@@ -1057,13 +1058,13 @@ export const webRegistry: ComponentRegistry = {
             })}
 
             {props.xLabel ? (
-              <text x={(L + R) / 2} y={H - 8} textAnchor="middle" fontSize={11.5} fontWeight={600} fill="var(--svg-sub)">{props.xLabel}</text>
+              <text x={(L + R) / 2} y={H - 8} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="var(--svg-sub)">{props.xLabel}</text>
             ) : null}
             {props.yLabel ? (
-              <text x={16} y={(T + B) / 2} textAnchor="middle" fontSize={11.5} fontWeight={600} fill="var(--svg-sub)" transform={`rotate(-90 16 ${(T + B) / 2})`}>{props.yLabel}</text>
+              <text x={16} y={(T + B) / 2} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="var(--svg-sub)" transform={`rotate(-90 16 ${(T + B) / 2})`}>{props.yLabel}</text>
             ) : null}
             {props.yRightLabel && lay.hasRight ? (
-              <text x={W - 14} y={(T + B) / 2} textAnchor="middle" fontSize={11} fontWeight={600} fill="var(--amber)" transform={`rotate(90 ${W - 14} ${(T + B) / 2})`}>{props.yRightLabel}</text>
+              <text x={W - 14} y={(T + B) / 2} textAnchor="middle" fontSize={12} fontWeight={600} fill="var(--amber)" transform={`rotate(90 ${W - 14} ${(T + B) / 2})`}>{props.yRightLabel}</text>
             ) : null}
           </svg>
           {tip ? (

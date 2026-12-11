@@ -8,6 +8,7 @@ export interface PlotPoint {
   yMax?: number;
   label?: string;
   tooltip?: string;
+  color?: string;
   r?: number;
 }
 
@@ -51,6 +52,8 @@ export interface PlotProps {
   refLines?: PlotRefLine[];
   series: PlotSeries[];
   caption?: string;
+  width?: number;
+  height?: number;
   size?: number;
 }
 
@@ -119,17 +122,17 @@ export interface ComputedPlot {
 }
 
 export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> = new Set()): ComputedPlot {
-  const W = 920;
-  const H = 330;
+  const W = props.width ?? 920;
+  const H = props.height ?? 340;
   const xScale = props.xScale ?? "linear";
   const allSeries = props.series || [];
   const vis = allSeries.filter((s) => !hidden.has(s.id));
   const active = vis.length > 0 ? vis : allSeries;
   const hasRight = active.some((s) => s.axis === "right");
-  const L = 66;
-  const R = hasRight ? W - 64 : W - 26;
+  const L = 64;
+  const R = hasRight ? W - 64 : W - 22;
   const T = 20;
-  const B = H - 52;
+  const B = H - 54;
 
   // Collect categories if categorical
   const categories: string[] = [];
@@ -324,7 +327,8 @@ export function renderPlotSvg(props: PlotProps): string {
         const py = sy(p.y, ax);
         const top = Math.min(py, zeroY);
         const bh = Math.max(1, Math.abs(zeroY - py));
-        out.push(`<rect x="${(cx - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${col}" fill-opacity="0.82"/>`);
+        const bcol = p.color || col;
+        out.push(`<rect x="${(cx - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${bcol}" fill-opacity="0.82"/>`);
         if (p.yMin !== undefined && p.yMax !== undefined) {
           const y1 = sy(p.yMax, ax), y2 = sy(p.yMin, ax);
           out.push(`<line x1="${cx.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--svg-ink)" stroke-width="1.6"/>`);
