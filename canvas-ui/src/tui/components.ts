@@ -614,8 +614,8 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
   const hasCap = typeof props.caption === "string" && Boolean(props.caption);
   const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
-  // Quantized Retina width (1800px for full-width, 1200px for half-width) for fast resvg + 100% cache hit stability.
-  const targetPx = inner.columns >= 80 ? 1800 : 1200;
+  // Quantized 2x Retina width (2800px full-width, 1600px half-width); Kitty PNG (f=100) keeps payloads ~35KB.
+  const targetPx = inner.columns >= 80 ? 2800 : 1600;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
   if (raster && availRows >= 1) {
     // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
@@ -632,23 +632,77 @@ const Figure = (ctx: ComponentRenderContext) => {
   }
 };
 
+interface DetailsState {
+  open: boolean;
+}
+interface DetailsProps extends RootProps {
+  summary: string;
+  initialOpen: boolean;
+  statePath: string;
+  session: ComponentRenderContext["session"];
+}
+interface DetailsParts {
+  readonly Root: RootFunction<Empty, Empty, DetailsProps>;
+  readonly Bar: PartFunction<Empty, Empty, DetailsProps>;
+}
+
+const detailsPrimitive = definePrimitive<Empty, Empty, DetailsProps, DetailsParts>({
+  name: "ww-details",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const toggle = (part: Part<Empty, Empty, DetailsProps>) => {
+      const next = !Boolean(part.props.session.getValue(part.props.statePath));
+      part.props.session.setValue(part.props.statePath, next);
+      part.frame.redraw();
+    };
+    const draw = (part: Part<Empty, Empty, DetailsProps>) => {
+      const { frame, rect, props } = part;
+      if (rect.columns <= 0 || rect.rows <= 0) return;
+      const open = Boolean(props.session.getValue(props.statePath));
+      const marker = open ? "▾ " : "▸ ";
+      const style: StyleInput = part.focused ? frame.theme.primary : frame.theme.muted;
+      text(frame, rect.x, rect.y, `${marker}${props.summary}`, style, rect);
+    };
+    const keys = (key: Key, part: Part<Empty, Empty, DetailsProps>) => {
+      if (key.name === "enter" || (key.name === "char" && key.text === " ")) {
+        toggle(part);
+        return true;
+      }
+      return false;
+    };
+    const mouse = (key: Key, part: Part<Empty, Empty, DetailsProps>) => {
+      if (key.mouse?.action === "press" && key.mouse.button === "left") {
+        toggle(part);
+        return true;
+      }
+      return false;
+    };
+    const Bar = slot("bar", { focusable: true, keys, mouse, draw });
+    return { Root, Bar };
+  },
+});
+
 const Details = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
-  const summary = String(props.summary ?? "Details");
-  const open = Boolean(props.open);
-  const marker = open ? "▾ " : "▸ ";
-  if (!open || ctx.rect.rows <= 2) {
-    text(ctx.frame, ctx.rect.x, ctx.rect.y, `${marker}${summary}`, ctx.frame.theme.muted, ctx.rect);
-    return;
-  }
-  const inner = drawCardBox(ctx.frame, ctx.rect, `${marker}${summary}`);
-  if (inner.rows <= 0 || inner.columns <= 0 || ctx.node.children.length === 0) return;
-  const rowsEach = Math.max(1, Math.floor(inner.rows / ctx.node.children.length));
-  let y = inner.y;
+  const summary = latexToUnicode(String(props.summary ?? "Details"));
+  const statePath = `/__wwDet_${ctx.node.key}`;
+  const stored = ctx.session.getValue(statePath);
+  const open = stored !== undefined ? Boolean(stored) : Boolean(props.open);
+  const headerRect: Rect = { x: ctx.rect.x, y: ctx.rect.y, columns: ctx.rect.columns, rows: 1 };
+  detailsPrimitive.Root(
+    ctx.frame,
+    { id: `det:${ctx.node.key}`, summary, initialOpen: open, statePath, session: ctx.session },
+    (root) => detailsPrimitive.Bar(root, headerRect),
+  );
+  if (!open || ctx.rect.rows <= 2 || ctx.node.children.length === 0) return;
+  const bodyRect: Rect = { x: ctx.rect.x + 2, y: ctx.rect.y + 1, columns: Math.max(1, ctx.rect.columns - 2), rows: ctx.rect.rows - 1 };
+  const rowsEach = Math.max(1, Math.floor(bodyRect.rows / ctx.node.children.length));
+  let y = bodyRect.y;
   for (const child of ctx.node.children) {
-    const h = Math.min(rowsEach, inner.y + inner.rows - y);
+    const h = Math.min(rowsEach, bodyRect.y + bodyRect.rows - y);
     if (h <= 0) break;
-    ctx.renderNode(child, { x: inner.x, y, columns: inner.columns, rows: h });
+    ctx.renderNode(child, { x: bodyRect.x, y, columns: bodyRect.columns, rows: h });
     y += h;
   }
 };
@@ -673,20 +727,108 @@ const Plot = (ctx: ComponentRenderContext) => {
   });
 };
 
+interface SliderProps extends RootProps {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  unit: string;
+  showSign: boolean;
+  bindPath?: string;
+  session: ComponentRenderContext["session"];
+}
+interface SliderParts {
+  readonly Root: RootFunction<Empty, Empty, SliderProps>;
+  readonly Track: PartFunction<Empty, Empty, SliderProps>;
+}
+
+const sliderPrimitive = definePrimitive<Empty, Empty, SliderProps, SliderParts>({
+  name: "ww-slider",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const setVal = (part: Part<Empty, Empty, SliderProps>, next: number) => {
+      const { min, max, step, bindPath, session } = part.props;
+      const snapped = Math.round((Math.max(min, Math.min(max, next)) - min) / step) * step + min;
+      if (bindPath) {
+        session.setValue(bindPath, snapped);
+        part.frame.redraw();
+      }
+    };
+    const barLayout = (props: SliderProps, columns: number) => {
+      const sign = props.showSign && props.value > 0 ? "+" : "";
+      const valTxt = `${sign}${props.value}${props.unit}`;
+      const prefix = `${props.label}: [`;
+      const suffix = `] ${valTxt}`;
+      const barW = Math.max(6, Math.min(18, columns - prefix.length - suffix.length));
+      return { prefix, suffix, barW };
+    };
+    const draw = (part: Part<Empty, Empty, SliderProps>) => {
+      const { frame, rect, props } = part;
+      if (rect.columns <= 0 || rect.rows <= 0) return;
+      const { prefix, suffix, barW } = barLayout(props, rect.columns);
+      const ratio = props.max > props.min ? Math.max(0, Math.min(1, (props.value - props.min) / (props.max - props.min))) : 0;
+      const filled = Math.round(ratio * barW);
+      const line = `${prefix}${"█".repeat(filled)}${"░".repeat(barW - filled)}${suffix}`;
+      const style: StyleInput = part.focused ? frame.theme.primary : frame.theme.muted;
+      text(frame, rect.x, rect.y, line, style, rect);
+    };
+    const keys = (key: Key, part: Part<Empty, Empty, SliderProps>) => {
+      const { value, step } = part.props;
+      if (key.name === "right" || (key.name === "char" && (key.text === "+" || key.text === "=" || key.text === "l"))) {
+        setVal(part, value + step);
+        return true;
+      }
+      if (key.name === "left" || (key.name === "char" && (key.text === "-" || key.text === "h"))) {
+        setVal(part, value - step);
+        return true;
+      }
+      return false;
+    };
+    const mouse = (key: Key, part: Part<Empty, Empty, SliderProps>) => {
+      const m = key.mouse;
+      if (!m || (m.action !== "press" && m.action !== "drag") || m.button !== "left") return false;
+      const { prefix, barW } = barLayout(part.props, part.rect.columns);
+      const rel = m.x - (part.rect.x + prefix.length);
+      const frac = Math.max(0, Math.min(1, rel / Math.max(1, barW - 1)));
+      setVal(part, part.props.min + frac * (part.props.max - part.props.min));
+      return true;
+    };
+    const Track = slot("track", { focusable: true, keys, mouse, draw });
+    return { Root, Track };
+  },
+});
+
 const Slider = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
+  const rawProps = (ctx.node as unknown as { rawProps?: Record<string, unknown>; bindings?: Record<string, string> });
+  const bindPath = rawProps.bindings?.value ?? (typeof (rawProps.rawProps?.value as Record<string, unknown>)?.$bindState === "string"
+    ? String((rawProps.rawProps?.value as Record<string, unknown>).$bindState)
+    : undefined);
   const label = latexToUnicode(String(props.label ?? "Slider"));
   const min = Number(props.min ?? 0);
   const max = Number(props.max ?? 100);
-  const val = Number(props.value ?? min);
-  const ratio = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0;
-  const sign = props.showSign && val > 0 ? "+" : "";
-  const unit = props.unit ? String(props.unit) : "";
-  const valTxt = `${sign}${val}${unit}`;
-  const barW = Math.max(6, Math.min(18, ctx.rect.columns - label.length - valTxt.length - 5));
-  const filled = Math.round(ratio * barW);
-  const line = `${label}: [${"█".repeat(filled)}${"░".repeat(barW - filled)}] ${valTxt}`;
-  text(ctx.frame, ctx.rect.x, ctx.rect.y, line, ctx.frame.theme.muted, ctx.rect);
+  const step = Math.max(1, Number(props.step ?? 1));
+  const value = bindPath !== undefined && ctx.session.getValue(bindPath) !== undefined
+    ? Number(ctx.session.getValue(bindPath))
+    : Number(props.value ?? min);
+  sliderPrimitive.Root(
+    ctx.frame,
+    {
+      id: `sl:${ctx.node.key}`,
+      label,
+      min,
+      max,
+      step,
+      value,
+      unit: props.unit ? String(props.unit) : "",
+      showSign: Boolean(props.showSign),
+      bindPath,
+      session: ctx.session,
+    },
+    (root) => sliderPrimitive.Track(root, ctx.rect),
+  );
 };
 
 const Stack = (ctx: ComponentRenderContext) => {
@@ -700,7 +842,7 @@ const Stack = (ctx: ComponentRenderContext) => {
     ? drawCardBox(ctx.frame, ctx.rect, typeof props.title === "string" ? props.title : undefined, typeof props.tag === "string" ? props.tag : undefined)
     : ctx.rect;
   if (inner.rows <= 0 || inner.columns <= 0) return;
-  const ests = ctx.node.children.map((ch) => estimateNodeRows(ch, inner.columns));
+  const ests = ctx.node.children.map((ch) => estimateNodeRows(ch, inner.columns, ctx.session));
   const totalEst = ests.reduce((a, b) => a + b, 0) || 1;
   let y = inner.y;
   const endY = inner.y + inner.rows;
@@ -1108,7 +1250,11 @@ function measureEquationRows(latex: string, innerCols: number): number {
   return Math.max(1, Math.ceil(naturalRows * hScale));
 }
 
-function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): number {
+function estimateNodeRows(
+  node: ComponentRenderContext["node"],
+  cols: number,
+  session?: ComponentRenderContext["session"],
+): number {
   const np = (node.props || {}) as Record<string, unknown>;
   if (typeof np.size === "number" && np.size > 0) return Math.round(np.size);
   const innerCols = Math.max(20, cols - 4);
@@ -1142,12 +1288,15 @@ function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): n
     }
     case "Tabs": {
       const ch = node.children[0];
-      return 2 + (ch ? estimateNodeRows(ch, cols) : 14);
+      return 2 + (ch ? estimateNodeRows(ch, cols, session) : 14);
     }
     case "Slider":
       return 1;
-    case "Details":
-      return np.open ? 12 : 1;
+    case "Details": {
+      const stored = session?.getValue(`/__wwDet_${node.key}`);
+      const open = stored !== undefined ? Boolean(stored) : Boolean(np.open);
+      return open ? 14 : 1;
+    }
     case "Table": {
       const rows = Array.isArray(np.rows) ? np.rows.length : 3;
       return Math.max(5, Math.min(22, rows * 2 + 2));
@@ -1172,12 +1321,12 @@ function estimateNodeRows(node: ComponentRenderContext["node"], cols: number): n
     case "Grid": {
       const nCols = Math.max(1, Math.min(node.children.length || 1, Number(np.columns) || 2));
       let mx = 1;
-      for (const ch of node.children) mx = Math.max(mx, estimateNodeRows(ch, Math.max(24, Math.floor(cols / nCols))));
+      for (const ch of node.children) mx = Math.max(mx, estimateNodeRows(ch, Math.max(24, Math.floor(cols / nCols)), session));
       return Math.min(24, mx);
     }
     case "Stack": {
       let sum = np.title || np.border ? 2 : 0;
-      for (const ch of node.children) sum += estimateNodeRows(ch, Math.max(24, cols - 4));
+      for (const ch of node.children) sum += estimateNodeRows(ch, Math.max(24, cols - 4), session);
       return Math.max(3, Math.min(28, sum));
     }
     default:
@@ -1231,7 +1380,8 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
     });
   };
 
-  const estimateRows = estimateNodeRows;
+  const estimateRows = (node: ComponentRenderContext["node"], cols: number) =>
+    estimateNodeRows(node, cols, ctx.session);
 
   let scrollLabel = "";
   let curScrollIdx = 0;
@@ -1268,7 +1418,33 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
         const rem = avail - yCur;
         const est = estimateRows(ch, bodyRect.columns);
         // Never squash graphical blocks to a partial bottom-edge height (keeps Kitty placement sizes constant on scroll up/down).
-        if (i > scrollIdx && est > rem && (nonSplittable.has(ch.type) || rem < 6)) break;
+        // Instead, render a subtle expanding filler card previewing the next element until it fits in full.
+        if (i > scrollIdx && est > rem && (nonSplittable.has(ch.type) || rem < 6)) {
+          if (rem >= 3) {
+            const np = (ch.props || {}) as Record<string, unknown>;
+            const nextTitle = typeof np.title === "string" && np.title
+              ? latexToUnicode(np.title)
+              : typeof np.label === "string" && np.label
+                ? latexToUnicode(np.label)
+                : ch.type === "Tabs" && ch.children[0]
+                  ? latexToUnicode(String((ch.children[0].props as Record<string, unknown>)?.title || "Interactive View"))
+                  : ch.type;
+            const fillRect: Rect = { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: rem };
+            const inner = drawBox(ctx.frame.cells, fillRect, {
+              border: "rounded",
+              style: ctx.frame.styles.style(ctx.frame.theme.border),
+              title: `↓ Next: ${nextTitle}`,
+              titleStyle: ctx.frame.styles.style(ctx.frame.theme.muted),
+            });
+            if (inner.rows >= 1 && inner.columns >= 10) {
+              const midY = inner.y + Math.floor(inner.rows / 2);
+              const msg = `↓ ${ch.type} (${est} rows · ${items.length - i} more blocks below) — press j / ↓ to reveal`;
+              const startX = inner.x + Math.max(0, Math.floor((inner.columns - msg.length) / 2));
+              text(ctx.frame, startX, midY, msg.slice(0, inner.columns), ctx.frame.theme.muted, inner);
+            }
+          }
+          break;
+        }
         const h = Math.min(rem, est);
         trackingRender(ch, { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: h });
         yCur += h + 1;

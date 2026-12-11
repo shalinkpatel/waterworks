@@ -224,6 +224,40 @@ async function main() {
         app.stop(undefined, 0);
         return true;
       }
+      if (bridge.mode === "element" && bridge.hits.length > 0) {
+        if (key.name === "down" || key.name === "right" || key.name === "tab" || (key.name === "char" && key.text === "j")) {
+          const idx = bridge.hits.findIndex((h) => h.key === bridge.hoveredKey);
+          bridge.hoveredKey = bridge.hits[(idx + 1) % bridge.hits.length].key;
+          refresh();
+          return true;
+        }
+        if (key.name === "up" || key.name === "left" || (key.name === "char" && key.text === "k")) {
+          const idx = bridge.hits.findIndex((h) => h.key === bridge.hoveredKey);
+          bridge.hoveredKey = bridge.hits[(idx - 1 + bridge.hits.length) % bridge.hits.length].key;
+          refresh();
+          return true;
+        }
+        if (key.name === "enter") {
+          const hit = bridge.hits.find((h) => h.key === bridge.hoveredKey) ?? bridge.hits[0];
+          if (hit) {
+            const b = bridge.bodyRect;
+            const bw = Math.max(1, b.columns);
+            const bh = Math.max(1, b.rows);
+            bridge.onPickComplete({
+              region: {
+                x: Math.max(0, Math.min(1, (hit.rect.x - b.x) / bw)),
+                y: Math.max(0, Math.min(1, (hit.rect.y - b.y) / bh)),
+                width: Math.max(0, Math.min(1, hit.rect.columns / bw)),
+                height: Math.max(0, Math.min(1, hit.rect.rows / bh)),
+              },
+              panels: [{ id: hit.key, kind: hit.type, title: hit.title }],
+              element: { selector: `[data-spec-key="${hit.key}"]`, tag: hit.type, id: hit.key, classes: "", text: hit.title, panel: hit.key },
+              label: `${hit.type}: ${hit.title}`,
+            });
+          }
+          return true;
+        }
+      }
       if (!bridge.mode) {
         const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
         const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
@@ -320,9 +354,9 @@ async function main() {
     for (const el of Object.values(s.elements)) {
       const p = (el.props || {}) as Record<string, unknown>;
       if (el.type === "Figure" && typeof p.svg === "string") {
-        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 1800 }); });
+        queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 2800 }); });
       } else if (el.type === "Plot") {
-        const px = typeof p.width === "number" && p.width < 700 ? 1200 : 1800;
+        const px = typeof p.width === "number" && p.width < 700 ? 1600 : 2800;
         queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps), { maxWidthPx: px }); });
       } else if (el.type === "FlowGraph") {
         const he = p.hyperedge as { w_e?: number; l1?: number; l2?: number } | undefined;
@@ -330,7 +364,7 @@ async function main() {
           const built = he
             ? buildHyperedgeGadget(Number(he.w_e ?? 120), Number(he.l1 ?? 70), Number(he.l2 ?? -15))
             : { nodes: (p.nodes as FlowGraphProps["nodes"]) || [], edges: (p.edges as FlowGraphProps["edges"]) || [] };
-          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 1800 });
+          renderSvgImage(renderFlowGraphSvg({ ...(p as unknown as FlowGraphProps), nodes: built.nodes, edges: built.edges }), { maxWidthPx: 2800 });
         });
       }
     }
