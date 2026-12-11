@@ -835,7 +835,7 @@ const Slider = (ctx: ComponentRenderContext) => {
 
 const Stack = (ctx: ComponentRenderContext) => {
   const props = (ctx.node.props || {}) as Record<string, unknown>;
-  if (props.direction === "horizontal" || ctx.node.children.length <= 1) {
+  if (props.direction === "horizontal") {
     standardComponents.Stack(ctx);
     return;
   }
@@ -843,7 +843,11 @@ const Stack = (ctx: ComponentRenderContext) => {
   const inner = hasCard
     ? drawCardBox(ctx.frame, ctx.rect, typeof props.title === "string" ? props.title : undefined, typeof props.tag === "string" ? props.tag : undefined)
     : ctx.rect;
-  if (inner.rows <= 0 || inner.columns <= 0) return;
+  if (inner.rows <= 0 || inner.columns <= 0 || ctx.node.children.length === 0) return;
+  if (ctx.node.children.length === 1) {
+    ctx.renderNode(ctx.node.children[0], inner);
+    return;
+  }
   const ests = ctx.node.children.map((ch) => estimateNodeRows(ch, inner.columns, ctx.session));
   const totalEst = ests.reduce((a, b) => a + b, 0) || 1;
   let y = inner.y;
@@ -1378,7 +1382,7 @@ function estimateNodeRows(
         ? (typeof np.width === "number" && typeof np.height === "number" ? np.width / (np.height + 28) : 920 / 368)
         : undefined;
       const asp = svgAspect(np.svg, np.aspect ?? fallbackAsp);
-      const imgRows = Math.max(3, Math.min(26, Math.round(innerCols / (asp * 2.0))));
+      const imgRows = Math.max(3, Math.min(44, Math.round(innerCols / (asp * 2.0))));
       const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, innerCols).length : 0;
       const capRows = typeof np.caption === "string" && np.caption ? wrapInlineMathLine(np.caption, innerCols).length : 0;
       return 2 + subRows + imgRows + capRows;
@@ -1417,14 +1421,18 @@ function estimateNodeRows(
     }
     case "Grid": {
       const nCols = Math.max(1, Math.min(node.children.length || 1, Number(np.columns) || 2));
+      const nRows = Math.max(1, Math.ceil(node.children.length / nCols));
+      const colW = Math.max(20, Math.floor((cols - Math.max(0, nCols - 1)) / nCols));
       let mx = 1;
-      for (const ch of node.children) mx = Math.max(mx, estimateNodeRows(ch, Math.max(24, Math.floor(cols / nCols)), session));
-      return Math.min(24, mx);
+      for (const ch of node.children) mx = Math.max(mx, estimateNodeRows(ch, colW, session));
+      return Math.min(48, nRows * mx + Math.max(0, nRows - 1));
     }
     case "Stack": {
-      let sum = np.title || np.border ? 2 : 0;
-      for (const ch of node.children) sum += estimateNodeRows(ch, Math.max(24, cols - 4), session);
-      return Math.max(3, Math.min(28, sum));
+      const hasCard = Boolean(np.title || np.border);
+      let sum = hasCard ? 2 : 0;
+      const childCols = hasCard ? Math.max(16, cols - 4) : cols;
+      for (const ch of node.children) sum += estimateNodeRows(ch, childCols, session);
+      return Math.max(hasCard ? 4 : 2, Math.min(48, sum));
     }
     default:
       return 8;
@@ -1611,43 +1619,318 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
     );
   }
 
-  // Register floating Dialog popups (composer + comments drawer) with 0 layout footprint
+  // Full-viewport responsive Comments modal (List + Live Preview, Enter -> Full Thread, Esc -> Back/Close)
+  if (Boolean(ctx.session.getValue("/__wwCommentsOpen"))) {
+    const commentsList = bridge?.comments ?? (Array.isArray(props.comments) ? (props.comments as CommentEntry[]) : []);
+    commentsModalPrimitive.Root(
+      ctx.frame,
+      {
+        id: "__ww_comments_modal",
+        comments: commentsList,
+        commentBadge: String(props.commentBadge ?? "0"),
+        session: ctx.session,
+      },
+      (root) => {
+        commentsModalPrimitive.Surface(root, ctx.rect);
+      },
+    );
+  }
+
+  // Register floating Dialog popups (composer) with 0 layout footprint
   for (const overlay of overlays) {
     ctx.renderNode(overlay, { x: 0, y: 0, columns: 0, rows: 0 });
   }
 };
 
-const CommentThread = (ctx: ComponentRenderContext) => {
-  const props = ctx.node.props as { comments?: CommentEntry[] };
-  const comments = Array.isArray(props.comments) ? props.comments : [];
-  const inner = drawCardBox(ctx.frame, ctx.rect, "Thread Detail");
-  if (inner.rows <= 0 || inner.columns <= 0) return;
-  if (comments.length === 0) {
-    text(ctx.frame, inner.x, inner.y, "No comments yet. Press c (area) or e (element) to add one.", ctx.frame.theme.muted, inner);
-    return;
+function wrapPlain(src: string, width: number): string[] {
+  const w = Math.max(12, width);
+  const out: string[] = [];
+  for (const raw of src.split("\n")) {
+    if (raw.trim() === "") {
+      out.push("");
+      continue;
+    }
+    const clean = raw.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+    let cur = "";
+    for (const word of clean.split(/\s+/)) {
+      if (!word) continue;
+      if (!cur) {
+        cur = word;
+      } else if (cur.length + 1 + word.length <= w) {
+        cur += ` ${word}`;
+      } else {
+        out.push(cur);
+        cur = word;
+      }
+      while (cur.length > w) {
+        out.push(cur.slice(0, w));
+        cur = cur.slice(w);
+      }
+    }
+    if (cur) out.push(cur);
   }
-  const selId = String(ctx.session.getValue("/__wwSelectedComment") ?? "");
-  const found = comments.findIndex((c) => c.id === selId);
-  const idx = found >= 0 ? found : comments.length - 1;
-  const c = comments[idx];
-  const mdLines: string[] = [
-    `### #${idx + 1} · ${c.target} ${c.cleared ? "(resolved)" : "(active)"}`,
-    "",
-    c.text,
-  ];
+  return out.length > 0 ? out : [""];
+}
+
+interface ThreadLine {
+  text: string;
+  style: StyleInput;
+}
+
+function buildThreadLines(c: CommentEntry, idx: number, width: number): ThreadLine[] {
+  const out: ThreadLine[] = [];
+  const statusTag = c.cleared ? "✓ Resolved" : c.replies.length > 0 ? "↩ Replied" : "• Pending";
+  out.push({
+    text: `#${idx + 1} · ${c.target}   [${statusTag}]`,
+    style: { fg: "#2dd4bf", bold: true, bg: "#0f172a" },
+  });
+  out.push({ text: "", style: { bg: "#0f172a" } });
+  out.push({ text: "Comment", style: { fg: "#94a3b8", bold: true, bg: "#0f172a" } });
+  for (const l of wrapPlain(c.text, width)) {
+    out.push({ text: l, style: { fg: "#f1f5f9", bg: "#0f172a" } });
+  }
   if (c.replies.length === 0) {
-    mdLines.push("", "*Waiting for agent reply…*");
+    out.push({ text: "", style: { bg: "#0f172a" } });
+    out.push({ text: "Waiting for agent reply…", style: { fg: "#64748b", italic: true, bg: "#0f172a" } });
   } else {
     c.replies.forEach((r, ri) => {
-      mdLines.push("", `#### Agent Reply${c.replies.length > 1 ? ` ${ri + 1}` : ""}`, r);
+      out.push({ text: "", style: { bg: "#0f172a" } });
+      out.push({
+        text: `Agent Reply${c.replies.length > 1 ? ` ${ri + 1}` : ""}`,
+        style: { fg: "#fbbf24", bold: true, bg: "#0f172a" },
+      });
+      for (const l of wrapPlain(r, width)) {
+        out.push({ text: l, style: { fg: "#e2e8f0", bg: "#0f172a" } });
+      }
     });
   }
-  Markdown({
-    ...ctx,
-    rect: inner,
-    node: { ...ctx.node, type: "Markdown", props: { content: mdLines.join("\n") }, children: [] },
-  });
-};
+  return out;
+}
+
+interface CommentsModalProps extends RootProps {
+  comments: CommentEntry[];
+  commentBadge: string;
+  session: ComponentRenderContext["session"];
+}
+interface CommentsModalParts {
+  readonly Root: RootFunction<Empty, Empty, CommentsModalProps>;
+  readonly Surface: PartFunction<Empty, Empty, CommentsModalProps>;
+}
+
+const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps, CommentsModalParts>({
+  name: "ww-comments-modal",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const computeRect = (viewport: Rect): Rect => {
+      const w = Math.max(56, Math.min(viewport.columns - 2, Math.floor(viewport.columns * 0.92)));
+      const h = Math.max(14, Math.min(viewport.rows - 2, Math.floor(viewport.rows * 0.88)));
+      const x = viewport.x + Math.max(0, Math.floor((viewport.columns - w) / 2));
+      const y = viewport.y + Math.max(0, Math.floor((viewport.rows - h) / 2));
+      return { x, y, columns: w, rows: h };
+    };
+
+    const getSelectedIdx = (comments: CommentEntry[], session: ComponentRenderContext["session"]): number => {
+      if (comments.length === 0) return -1;
+      const selId = String(session.getValue("/__wwSelectedComment") ?? "");
+      const idx = comments.findIndex((c) => c.id === selId);
+      return idx >= 0 ? idx : comments.length - 1;
+    };
+
+    const draw = (part: Part<Empty, Empty, CommentsModalProps>) => {
+      const { comments, commentBadge, session } = part.props;
+      const frame = part.frame;
+      const modal = computeRect(part.rect);
+      const bgStyle: StyleInput = { fg: "#e2e8f0", bg: "#0f172a" };
+      const blank = " ".repeat(modal.columns);
+      for (let r = 0; r < modal.rows; r++) {
+        text(frame, modal.x, modal.y + r, blank, bgStyle, modal);
+      }
+
+      const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
+      const selIdx = getSelectedIdx(comments, session);
+      const title = detailOpen && selIdx >= 0
+        ? `Comments (${commentBadge}) · Thread #${selIdx + 1} · Full View`
+        : `Comments (${commentBadge}) · Master–Detail Preview`;
+
+      const boxInner = drawBox(frame.cells, modal, {
+        border: "rounded",
+        style: frame.styles.style({ fg: "#2dd4bf", bg: "#0f172a" }),
+        title,
+        titleStyle: frame.styles.style({ fg: "#f8fafc", bg: "#0f172a", bold: true }),
+      });
+      const inner = inset(boxInner, [0, 1]);
+      if (inner.rows < 4 || inner.columns < 20) return;
+
+      const contentH = inner.rows - 2; // reserve 1 separator + 1 footer hint bar
+      const sepY = inner.y + contentH;
+      const hintY = sepY + 1;
+
+      if (comments.length === 0) {
+        text(
+          frame,
+          inner.x,
+          inner.y + 1,
+          "No comments yet. Press c (drag area) or e (pick element) to leave a comment.",
+          { fg: "#94a3b8", bg: "#0f172a" },
+          inner,
+        );
+      } else if (detailOpen && selIdx >= 0) {
+        // FULL-WIDTH SCROLLABLE THREAD VIEW (Enter opened this thread; Esc returns to list)
+        const c = comments[selIdx];
+        const lines = buildThreadLines(c, selIdx, inner.columns);
+        const bodyRows = Math.max(1, contentH - 1);
+        const maxScroll = Math.max(0, lines.length - bodyRows);
+        const scroll = Math.max(0, Math.min(maxScroll, Number(session.getValue("/__wwCommentDetailScroll") ?? 0)));
+        const endLine = Math.min(lines.length, scroll + bodyRows);
+        const hdr = `FULL THREAD  (${scroll + 1}–${endLine} of ${lines.length} lines)`;
+        text(frame, inner.x, inner.y, hdr.slice(0, inner.columns), { fg: "#94a3b8", bold: true, bg: "#0f172a" }, inner);
+        for (let i = 0; i < bodyRows; i++) {
+          const ln = lines[scroll + i];
+          if (!ln) break;
+          text(frame, inner.x, inner.y + 1 + i, ln.text.slice(0, inner.columns), ln.style, inner);
+        }
+      } else {
+        // MASTER–DETAIL LIST (left ~38%) + LIVE FULL-HEIGHT PREVIEW (right ~62%)
+        const listW = Math.max(26, Math.min(50, Math.floor(inner.columns * 0.38)));
+        const divX = inner.x + listW + 1;
+        const prevX = divX + 2;
+        const prevW = Math.max(16, inner.x + inner.columns - prevX);
+
+        // Left pane: scrollable thread list
+        const listClip: Rect = { x: inner.x, y: inner.y, columns: listW, rows: contentH };
+        text(frame, inner.x, inner.y, `THREADS (${comments.length})`, { fg: "#94a3b8", bold: true, bg: "#0f172a" }, listClip);
+        const listBodyRows = Math.max(1, contentH - 1);
+        let startIdx = 0;
+        if (selIdx >= listBodyRows) {
+          startIdx = Math.min(comments.length - listBodyRows, selIdx - Math.floor(listBodyRows / 2));
+        }
+        startIdx = Math.max(0, startIdx);
+        for (let r = 0; r < listBodyRows; r++) {
+          const ci = startIdx + r;
+          if (ci >= comments.length) break;
+          const c = comments[ci];
+          const selected = ci === selIdx;
+          const badge = c.cleared ? "✓" : c.replies.length > 0 ? "↩" : "•";
+          const bodyPreview = c.text === "(from prior session)" && c.replies[0] ? c.replies[0] : c.text;
+          const rawLabel = `${selected ? "▸" : " "} #${ci + 1} ${badge} ${c.target}: ${bodyPreview}`;
+          const rowText = rawLabel.length > listW ? `${rawLabel.slice(0, listW - 1)}…` : rawLabel.padEnd(listW, " ");
+          const style: StyleInput = selected
+            ? { fg: "#fbbf24", bg: "#1e293b", bold: true }
+            : c.cleared
+              ? { fg: "#64748b", bg: "#0f172a" }
+              : { fg: "#cbd5e1", bg: "#0f172a" };
+          text(frame, inner.x, inner.y + 1 + r, rowText, style, listClip);
+        }
+
+        // Vertical divider across full contentH
+        for (let r = 0; r < contentH; r++) {
+          text(frame, divX, inner.y + r, "│", { fg: "#334155", bg: "#0f172a" }, inner);
+        }
+
+        // Right pane: full-height live wrapped preview of selected comment
+        if (selIdx >= 0) {
+          const prevClip: Rect = { x: prevX, y: inner.y, columns: prevW, rows: contentH };
+          text(frame, prevX, inner.y, "PREVIEW (Enter to open full thread)", { fg: "#94a3b8", bold: true, bg: "#0f172a" }, prevClip);
+          const lines = buildThreadLines(comments[selIdx], selIdx, prevW);
+          const avail = Math.max(1, contentH - 1);
+          const overflow = lines.length > avail;
+          const showCount = overflow ? Math.max(1, avail - 1) : lines.length;
+          for (let i = 0; i < showCount; i++) {
+            const ln = lines[i];
+            text(frame, prevX, inner.y + 1 + i, ln.text.slice(0, prevW), ln.style, prevClip);
+          }
+          if (overflow) {
+            const more = lines.length - showCount;
+            text(
+              frame,
+              prevX,
+              inner.y + 1 + showCount,
+              `… +${more} more lines — press Enter to open & scroll`,
+              { fg: "#2dd4bf", bold: true, bg: "#0f172a" },
+              prevClip,
+            );
+          }
+        }
+      }
+
+      // Bottom separator & keybinding bar pinned to exact bottom of modal
+      text(frame, inner.x, sepY, "─".repeat(inner.columns), { fg: "#334155", bg: "#0f172a" }, inner);
+      const hint = detailOpen
+        ? "↑/↓ or j/k: Scroll   PgUp/PgDn: Page   Esc: Back to list"
+        : "↑/↓ or j/k: Select   Enter / Double-click: Open full thread   Esc: Close";
+      text(frame, inner.x, hintY, hint.slice(0, inner.columns), { fg: "#94a3b8", bg: "#0f172a" }, inner);
+    };
+
+    const mouse = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) => {
+      const m = key.mouse;
+      if (!m) return false;
+      const { comments, session } = part.props;
+      const modal = computeRect(part.rect);
+      const inside =
+        m.x >= modal.x && m.x < modal.x + modal.columns && m.y >= modal.y && m.y < modal.y + modal.rows;
+      if (!inside) {
+        if (m.action === "press" && m.button === "left") {
+          session.setValue("/__wwCommentDetailOpen", false);
+          session.setValue("/__wwCommentsOpen", false);
+          part.frame.redraw();
+        }
+        return true;
+      }
+
+      const detailOpen = Boolean(session.getValue("/__wwCommentDetailOpen"));
+      const inner = inset(modal, [1, 2]);
+      const contentH = Math.max(2, inner.rows - 2);
+
+      if (m.action === "scroll-up" || m.action === "scroll-down") {
+        const delta = m.action === "scroll-down" ? 1 : -1;
+        if (detailOpen) {
+          const cur = Number(session.getValue("/__wwCommentDetailScroll") ?? 0);
+          session.setValue("/__wwCommentDetailScroll", Math.max(0, cur + delta * 3));
+        } else if (comments.length > 0) {
+          const selIdx = getSelectedIdx(comments, session);
+          const next = Math.max(0, Math.min(comments.length - 1, selIdx + delta));
+          session.setValue("/__wwSelectedComment", comments[next].id);
+        }
+        part.frame.redraw();
+        return true;
+      }
+
+      if (m.action === "press" && m.button === "left" && !detailOpen && comments.length > 0) {
+        const listW = Math.max(26, Math.min(50, Math.floor(inner.columns * 0.38)));
+        const listBodyRows = Math.max(1, contentH - 1);
+        const selIdx = getSelectedIdx(comments, session);
+        let startIdx = 0;
+        if (selIdx >= listBodyRows) {
+          startIdx = Math.min(comments.length - listBodyRows, selIdx - Math.floor(listBodyRows / 2));
+        }
+        startIdx = Math.max(0, startIdx);
+        if (m.x >= inner.x && m.x < inner.x + listW && m.y >= inner.y + 1 && m.y < inner.y + 1 + listBodyRows) {
+          const clickedIdx = startIdx + (m.y - (inner.y + 1));
+          if (clickedIdx >= 0 && clickedIdx < comments.length) {
+            if (clickedIdx === selIdx) {
+              session.setValue("/__wwCommentDetailScroll", 0);
+              session.setValue("/__wwCommentDetailOpen", true);
+            } else {
+              session.setValue("/__wwSelectedComment", comments[clickedIdx].id);
+            }
+            part.frame.redraw();
+          }
+        } else if (m.x > inner.x + listW + 2 && m.y >= inner.y && m.y < inner.y + contentH) {
+          // Clicking the preview pane opens the full thread
+          session.setValue("/__wwCommentDetailScroll", 0);
+          session.setValue("/__wwCommentDetailOpen", true);
+          part.frame.redraw();
+        }
+        return true;
+      }
+      return true;
+    };
+
+    const Surface = slot("surface", { focusable: true, mouse, draw });
+    return { Root, Surface };
+  },
+});
 
 export const wwTuiComponents: ComponentRegistry = {
   ...standardComponents,
@@ -1663,7 +1946,6 @@ export const wwTuiComponents: ComponentRegistry = {
   Plot,
   Slider,
   FlowGraph,
-  CommentThread,
   Stat,
   BarChart,
   LineChart,
@@ -1755,63 +2037,15 @@ export function wrapWithChrome(
     children: [`${prefix}composer_meta`, `${prefix}composer_input`, `${prefix}composer_actions`],
   };
 
-  // Popup 2: Master–detail Comments & full wrapped agent reply thread viewer (toggled by `m`)
-  const listItems = comments.length === 0
-    ? [{ value: "__none", label: "No comments yet" }]
-    : comments.map((c, i) => {
-        const badge = c.cleared ? "✓" : c.replies.length > 0 ? "↩" : "•";
-        const snip = c.text.length > 22 ? `${c.text.slice(0, 21)}…` : c.text;
-        return { value: c.id, label: `#${i + 1} ${badge} ${c.target}: ${snip}` };
-      });
-  elements[`${prefix}comments_list`] = {
-    type: "Listbox",
-    props: {
-      label: "Threads (↑/↓ or click)",
-      items: listItems,
-      value: { $bindState: "/__wwSelectedComment" },
-      size: 34,
-    },
-    children: [],
-  };
-  elements[`${prefix}comments_detail`] = {
-    type: "CommentThread",
-    props: {
-      comments,
-      size: 64,
-    },
-    children: [],
-  };
-  elements[`${prefix}comments_split`] = {
-    type: "Stack",
-    props: { direction: "horizontal", gap: 1, size: 17 },
-    children: [`${prefix}comments_list`, `${prefix}comments_detail`],
-  };
-  elements[`${prefix}comments_close`] = {
-    type: "Button",
-    props: { label: "Close (Esc)", size: 14 },
-    on: { press: { action: "setState", params: { statePath: "/__wwCommentsOpen", value: false } } },
-    children: [],
-  };
-  elements[`${prefix}comments_dialog`] = {
-    type: "Dialog",
-    props: {
-      open: { $bindState: "/__wwCommentsOpen" },
-      title: `Comments (${commentBadge})`,
-      dismissible: true,
-      width: 104,
-      height: 22,
-    },
-    children: [`${prefix}comments_split`, `${prefix}comments_close`],
-  };
-
   elements[`${prefix}root`] = {
     type: "ChromeHost",
     props: {
       title: meta.title,
       status: meta.status,
       commentBadge,
+      comments,
     },
-    children: [`${prefix}body`, `${prefix}composer_dialog`, `${prefix}comments_dialog`],
+    children: [`${prefix}body`, `${prefix}composer_dialog`],
   };
 
   return {
@@ -1823,6 +2057,8 @@ export function wrapWithChrome(
       __wwCommentsOpen: false,
       __wwCommentText: "",
       __wwSelectedComment: comments.length > 0 ? comments[comments.length - 1].id : "",
+      __wwCommentDetailOpen: false,
+      __wwCommentDetailScroll: 0,
     },
   };
 }

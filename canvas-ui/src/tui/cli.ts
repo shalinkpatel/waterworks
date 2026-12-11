@@ -124,6 +124,8 @@ async function main() {
     const commentsOpen = Boolean(app.session.getValue("/__wwCommentsOpen"));
     const draftText = String(app.session.getValue("/__wwCommentText") || "");
     const selectedComment = String(app.session.getValue("/__wwSelectedComment") || "");
+    const detailOpen = Boolean(app.session.getValue("/__wwCommentDetailOpen"));
+    const detailScroll = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
     const wrapped = wrapWithChrome(currentSpec, {
       title,
       status,
@@ -141,6 +143,8 @@ async function main() {
           : comments.length > 0
             ? comments[comments.length - 1].id
             : "",
+      __wwCommentDetailOpen: detailOpen,
+      __wwCommentDetailScroll: detailScroll,
     };
     app.session.dispatch({ type: "spec.set", spec: wrapped });
     app.tui.redraw();
@@ -172,6 +176,7 @@ async function main() {
       bridge.mode = null;
       const next = !Boolean(app.session.getValue("/__wwCommentsOpen"));
       app.session.setValue("/__wwComposerOpen", false);
+      app.session.setValue("/__wwCommentDetailOpen", false);
       app.session.setValue("/__wwCommentsOpen", next);
       refresh();
     },
@@ -207,6 +212,11 @@ async function main() {
           return true;
         }
         if (app.session.getValue("/__wwCommentsOpen")) {
+          if (app.session.getValue("/__wwCommentDetailOpen")) {
+            app.session.setValue("/__wwCommentDetailOpen", false);
+            app.tui.redraw();
+            return true;
+          }
           app.session.setValue("/__wwCommentsOpen", false);
           refresh();
           return true;
@@ -215,22 +225,56 @@ async function main() {
         return true;
       }
       if (app.session.getValue("/__wwComposerOpen")) return false;
-      if (app.session.getValue("/__wwCommentsOpen") && comments.length > 0) {
-        if (key.name === "down" || (key.name === "char" && key.text === "j")) {
-          const cur = String(app.session.getValue("/__wwSelectedComment") || "");
-          const idx = comments.findIndex((c) => c.id === cur);
-          const nextIdx = idx < 0 ? 0 : (idx + 1) % comments.length;
-          app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
-          app.tui.redraw();
-          return true;
-        }
-        if (key.name === "up" || (key.name === "char" && key.text === "k")) {
-          const cur = String(app.session.getValue("/__wwSelectedComment") || "");
-          const idx = comments.findIndex((c) => c.id === cur);
-          const nextIdx = idx < 0 ? comments.length - 1 : (idx - 1 + comments.length) % comments.length;
-          app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
-          app.tui.redraw();
-          return true;
+      if (app.session.getValue("/__wwCommentsOpen")) {
+        const detailOpen = Boolean(app.session.getValue("/__wwCommentDetailOpen"));
+        if (detailOpen) {
+          if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
+            app.session.setValue("/__wwCommentDetailScroll", cur + 1);
+            app.tui.redraw();
+            return true;
+          }
+          if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
+            app.session.setValue("/__wwCommentDetailScroll", Math.max(0, cur - 1));
+            app.tui.redraw();
+            return true;
+          }
+          if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) {
+            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
+            app.session.setValue("/__wwCommentDetailScroll", cur + 12);
+            app.tui.redraw();
+            return true;
+          }
+          if (key.name === "pageup") {
+            const cur = Number(app.session.getValue("/__wwCommentDetailScroll") || 0);
+            app.session.setValue("/__wwCommentDetailScroll", Math.max(0, cur - 12));
+            app.tui.redraw();
+            return true;
+          }
+        } else if (comments.length > 0) {
+          if (key.name === "down" || (key.name === "char" && key.text === "j")) {
+            const cur = String(app.session.getValue("/__wwSelectedComment") || "");
+            const idx = comments.findIndex((c) => c.id === cur);
+            const nextIdx = idx < 0 ? 0 : (idx + 1) % comments.length;
+            app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
+            app.tui.redraw();
+            return true;
+          }
+          if (key.name === "up" || (key.name === "char" && key.text === "k")) {
+            const cur = String(app.session.getValue("/__wwSelectedComment") || "");
+            const idx = comments.findIndex((c) => c.id === cur);
+            const nextIdx = idx < 0 ? comments.length - 1 : (idx - 1 + comments.length) % comments.length;
+            app.session.setValue("/__wwSelectedComment", comments[nextIdx].id);
+            app.tui.redraw();
+            return true;
+          }
+          if (key.name === "enter") {
+            app.session.setValue("/__wwCommentDetailScroll", 0);
+            app.session.setValue("/__wwCommentDetailOpen", true);
+            app.tui.redraw();
+            return true;
+          }
         }
       }
       if (key.name === "char" && key.text === "c") {
@@ -469,11 +513,21 @@ async function main() {
 
       case "canvas.reply.v1": {
         if (typeof payload.text === "string") {
-          const idx = comments.findIndex((c) => c.id === msg.reply_to);
+          const targetId = msg.reply_to || msg.id;
+          const idx = comments.findIndex((c) => c.id === targetId);
           if (idx >= 0) {
             comments = comments.map((c, i) => (i === idx ? { ...c, replies: [...c.replies, payload.text as string] } : c));
           } else {
-            comments = [...comments, { id: msg.id, target: "agent", text: "(reply)", region: { x: 0, y: 0, width: 0, height: 0 }, replies: [payload.text] }];
+            comments = [
+              ...comments,
+              {
+                id: targetId,
+                target: "prior session",
+                text: "(from prior session)",
+                region: { x: 0, y: 0, width: 0, height: 0 },
+                replies: [payload.text],
+              },
+            ];
           }
           bridge.comments = comments;
           refresh();
