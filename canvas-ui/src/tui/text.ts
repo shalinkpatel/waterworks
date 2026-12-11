@@ -8,7 +8,7 @@ import {
   type Theme,
 } from "tui";
 import type { ComponentRenderContext } from "@json-render/tui";
-import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage } from "./math";
+import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, recordMathHit, renderMathImage } from "./math";
 import { DARK_PALETTE, getTuiPalette } from "./theme";
 
 export type Empty = Record<string, never>;
@@ -263,11 +263,13 @@ export function drawInlineMathLine(
     const raster = renderMathImage(latex, {
       display: false,
       color: getTuiPalette().mathColor,
-      maxWidthPx: 1440,
+      maxWidthPx: 1800,
     });
     if (raster && remaining >= 1) {
       const cols = Math.min(remaining, Math.max(1, Math.ceil((raster.widthEx / raster.heightEx) * 2.0)));
-      drawCachedImage(frame, { x: col, y, columns: cols, rows: 1 }, raster.image, raster.png);
+      const imgRect: Rect = { x: col, y, columns: cols, rows: 1 };
+      drawCachedImage(frame, imgRect, raster.image, raster.png);
+      recordMathHit(imgRect, raster, latex);
       col += cols;
     } else {
       const fb = latexToUnicode(tok);
@@ -300,7 +302,7 @@ export function measureEquationRows(latex: string, innerCols: number): number {
   const key = `${innerCols}\0${latex}`;
   const hit = lruGet(eqRowsCache, key);
   if (hit !== undefined) return hit;
-  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 3800 });
+  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 4800 });
   if (!raster) return 2;
   const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
   const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));

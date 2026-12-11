@@ -15,6 +15,15 @@ import {
   type StyleInput,
 } from "tui";
 import type { ComponentRenderContext } from "@json-render/tui";
+import {
+  buildGlossaryFromSpec,
+  hitTestSvgSymbols,
+  lookupGlossary,
+  normalizeSymbolKey,
+  type Glossary,
+  type GlossaryEntry,
+} from "../glossary";
+import { setActiveMathHitSink, type RenderedMathHit } from "./math";
 import { estimateNodeRows, latexToUnicode, wrapPlain, type Empty } from "./text";
 import { getTuiPalette } from "./theme";
 
@@ -796,6 +805,126 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
   },
 });
 
+// ── Variable Hover Tooltip (reuses Plot tooltip card style) ──────────────────
+
+interface VarHoverState {
+  mathHits: RenderedMathHit[];
+  glossary: Glossary;
+  hover: { x: number; y: number; entry: GlossaryEntry } | null;
+  lastScrollIdx: number;
+}
+
+const varHoverStates = new WeakMap<object, VarHoverState>();
+
+function getVarHoverState(session: object): VarHoverState {
+  let st = varHoverStates.get(session);
+  if (!st) {
+    st = { mathHits: [], glossary: new Map(), hover: null, lastScrollIdx: 0 };
+    varHoverStates.set(session, st);
+  }
+  return st;
+}
+
+function buildGlossaryFromNode(node: ComponentRenderContext["node"] | undefined): Glossary {
+  if (!node) return new Map();
+  const elements: Record<string, UIElement> = {};
+  const walk = (n: ComponentRenderContext["node"]) => {
+    elements[n.key] = { type: n.type, props: (n.props || {}) as Record<string, unknown>, children: n.children.map((c) => c.key) };
+    for (const c of n.children) walk(c);
+  };
+  walk(node);
+  return buildGlossaryFromSpec({ root: node.key, elements });
+}
+
+function findHoveredVar(st: VarHoverState, mx: number, my: number): GlossaryEntry | null {
+  if (st.glossary.size === 0 || st.mathHits.length === 0) return null;
+  for (let i = st.mathHits.length - 1; i >= 0; i--) {
+    const h = st.mathHits[i];
+    const r = h.rect;
+    if (mx < r.x || mx >= r.x + r.columns || my < r.y || my >= r.y + r.rows) continue;
+    const nx = (mx + 0.5 - r.x) / Math.max(1, r.columns);
+    const ny = (my + 0.5 - r.y) / Math.max(1, r.rows);
+    const padX = r.columns <= 4 ? 0.25 : 0.04;
+    const padY = r.rows <= 1 ? 0.5 : 0.14;
+    const hit = hitTestSvgSymbols(h.symbols, st.glossary, nx, ny, padX, padY);
+    if (hit) return hit;
+    if (r.rows === 1) {
+      const whole = lookupGlossary(normalizeSymbolKey(h.rawLatex), st.glossary);
+      if (whole) return whole;
+    }
+  }
+  return null;
+}
+
+function drawVarTooltip(frame: Frame, bounds: Rect, hov: { x: number; y: number; entry: GlossaryEntry }): void {
+  const pal = getTuiPalette();
+  const tip = pal.tooltip;
+  const accent = pal.accentFg;
+  const maxBodyW = Math.min(54, Math.max(20, bounds.columns - 6));
+  const descLines = wrapPlain(hov.entry.desc, maxBodyW - 3).slice(0, 4);
+  const head = `● ${hov.entry.sym}`;
+  const cardLines = [head, ...descLines];
+  const tipW = Math.min(maxBodyW, Math.max(...cardLines.map((l) => l.length)) + 3);
+  const tipH = cardLines.length;
+  const tipX =
+    hov.x + 2 + tipW <= bounds.x + bounds.columns
+      ? hov.x + 2
+      : Math.max(bounds.x, hov.x - tipW - 1);
+  const tipY =
+    hov.y - tipH >= bounds.y
+      ? hov.y - tipH
+      : Math.min(bounds.y + bounds.rows - tipH, hov.y + 1);
+  cardLines.forEach((ln, li) => {
+    const yRow = tipY + li;
+    if (yRow < bounds.y || yRow >= bounds.y + bounds.rows) return;
+    const body = ln.length > tipW - 3 ? `${ln.slice(0, tipW - 4)}…` : ln;
+    const padded = ` ${body}`.padEnd(tipW - 1, " ");
+    text(frame, tipX, yRow, "┃", { fg: accent, bg: tip.bg, bold: true }, bounds);
+    text(
+      frame,
+      tipX + 1,
+      yRow,
+      padded,
+      li === 0 ? { fg: accent, bg: tip.bg, bold: true } : { fg: tip.fg, bg: tip.bg },
+      bounds,
+    );
+  });
+}
+
+interface VarHoverProps extends RootProps {
+  hoverState: VarHoverState;
+}
+
+const varHoverPrimitive = definePrimitive<Empty, Empty, VarHoverProps>({
+  name: "ww-var-hover",
+  state: () => ({}),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const draw = () => {};
+    const mouse = (key: Key, part: Part<Empty, Empty, VarHoverProps>) => {
+      const m = key.mouse;
+      if (!m || m.action !== "move") return false;
+      const st = part.props.hoverState;
+      const entry = findHoveredVar(st, m.x, m.y);
+      if (entry) {
+        const prev = st.hover;
+        if (!prev || prev.x !== m.x || prev.y !== m.y || prev.entry.sym !== entry.sym) {
+          st.hover = { x: m.x, y: m.y, entry };
+          return true;
+        }
+        return false;
+      }
+      if (st.hover) {
+        st.hover = null;
+        return true;
+      }
+      return false;
+    };
+    const Surface = slot("surface", { focusable: false, mouse, draw });
+    return { Root, Surface };
+  },
+});
+
 // ── ChromeHost (scroll viewport + comment markers + footer + overlays) ───────
 
 const NON_SPLITTABLE = new Set(["Figure", "Plot", "FlowGraph", "Equation", "Tabs", "Grid"]);
@@ -804,6 +933,7 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
   const [body, ...overlays] = ctx.node.children;
   const props = ctx.node.props as Record<string, unknown>;
   const bridge = getBridge(ctx.session);
+  const vhState = getVarHoverState(ctx.session);
 
   let bodyRect = ctx.rect;
   let footerRect: Rect | null = null;
@@ -816,6 +946,17 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
   if (bridge) {
     bridge.bodyRect = bodyRect;
     bridge.hits = [];
+  }
+  vhState.mathHits = [];
+  vhState.glossary = buildGlossaryFromNode(body);
+
+  // Passive bottom-layer hover listener: receives mouse-move only after Plot/FlowGraph/Footer/Overlay.
+  if (!bridge?.mode && !Boolean(ctx.session.getValue("/__wwCommentsOpen"))) {
+    varHoverPrimitive.Root(ctx.frame, { id: "__ww_var_hover", hoverState: vhState }, (root) => {
+      varHoverPrimitive.Surface(root, bodyRect);
+    });
+  } else {
+    vhState.hover = null;
   }
 
   const trackingRender = (node: typeof ctx.node, rect: Rect) => {
@@ -838,6 +979,8 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
 
   let scrollLabel = "";
   let curScrollIdx = 0;
+  setActiveMathHitSink((hit) => vhState.mathHits.push(hit));
+  try {
   if (body) {
     const rootNode =
       body.type === "Stack" && body.children.length === 1 && body.children[0]?.type === "Stack"
@@ -918,6 +1061,16 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
     } else {
       trackingRender(body, bodyRect);
     }
+  }
+  } finally {
+    setActiveMathHitSink(null);
+  }
+  if (curScrollIdx !== vhState.lastScrollIdx) {
+    vhState.lastScrollIdx = curScrollIdx;
+    vhState.hover = null;
+  }
+  if (vhState.hover && !bridge?.mode && !Boolean(ctx.session.getValue("/__wwCommentsOpen"))) {
+    drawVarTooltip(ctx.frame, bodyRect, vhState.hover);
   }
 
   // Draw thatched bounding boxes + numbered badges pinned to live scrolled content rects
