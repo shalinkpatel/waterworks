@@ -445,9 +445,18 @@ export default function waterworks(pi) {
       );
       const id = response.endpoint.id;
       canvases.add(id);
-      // The URL carries the canvas token, so it goes to the user, never into the model transcript.
+      // The URL carries the canvas token, so it goes to the user and a 0600 local cache, never into the model transcript.
       const suffix = `/canvas#${new URLSearchParams({ endpoint: id, token: response.token })}`;
       const url = `${baseUrl}${suffix}`;
+      const tuiCommand = `ww canvas view ${id}`;
+      try {
+        const { mkdirSync, writeFileSync } = await import("node:fs");
+        const { homedir } = await import("node:os");
+        const { join } = await import("node:path");
+        const cacheDir = join(homedir(), ".cache", "ww", "canvases");
+        mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(cacheDir, `${id}.url`), `${url}\n`, { mode: 0o600 });
+      } catch {}
       let externalBase = process.env.WW_PUBLIC_URL?.replace(/\/$/, "");
       if (!externalBase && ctx?.ui) {
         try {
@@ -462,13 +471,13 @@ export default function waterworks(pi) {
         } catch {}
       }
       const notice = externalBase && externalBase !== baseUrl
-        ? `Canvas: ${url}\nExternal: ${externalBase}${suffix}`
-        : `Canvas: ${url}`;
+        ? `Canvas: ${url}\nExternal: ${externalBase}${suffix}\nTUI: ${tuiCommand}`
+        : `Canvas: ${url}\nTUI: ${tuiCommand}`;
       ctx?.ui?.notify(notice, "info");
       if (process.platform === "darwin" && process.env.WW_OPEN_BROWSER !== "0") execFile("open", [url]);
       return {
-        content: [{ type: "text", text: JSON.stringify({ endpoint_id: id, opened_for_user: true }) }],
-        details: { endpoint_id: id },
+        content: [{ type: "text", text: JSON.stringify({ endpoint_id: id, opened_for_user: true, tui_command: tuiCommand }) }],
+        details: { endpoint_id: id, tui_command: tuiCommand },
       };
     },
   });

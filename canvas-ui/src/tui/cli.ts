@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { JsonPatch, Spec } from "@json-render/core";
 import { runTui } from "@json-render/tui";
 import { applyPatches, panelsToSpec, type LegacyPanel } from "../catalog";
@@ -43,11 +46,21 @@ function parseArgs(argv: string[]): Credentials {
     else if (arg === "--token" && argv[i + 1]) token = argv[++i];
     else if (arg === "-h" || arg === "--help") {
       console.error(
-        "Usage: ww canvas view <canvas-url> | --endpoint <id> --token <token> [--url <base-url>]",
+        "Usage: ww canvas view <canvas-url | endpoint-id> | --endpoint <id> --token <token> [--url <base-url>]",
       );
       process.exit(0);
     } else if (!arg.startsWith("-")) {
       urlArg = arg;
+    }
+  }
+
+  if (urlArg && !urlArg.includes("://") && /^[A-Za-z0-9_-]+$/.test(urlArg)) {
+    const cachePath = join(homedir(), ".cache", "ww", "canvases", `${urlArg}.url`);
+    try {
+      urlArg = readFileSync(cachePath, "utf8").trim();
+    } catch {
+      console.error(`ww canvas view: no cached canvas URL for ${urlArg} (${cachePath}); pass the full URL instead`);
+      process.exit(1);
     }
   }
 
@@ -507,6 +520,33 @@ async function main() {
         } else if (payload.state && typeof payload.state === "object") {
           for (const [k, v] of Object.entries(payload.state as Record<string, unknown>)) {
             app.session.setValue(k.startsWith("/") ? k : `/${k}`, v);
+          }
+        }
+        break;
+      }
+
+      case "canvas.comment.v1": {
+        const cid = msg.reply_to || msg.id;
+        if (typeof payload.text === "string") {
+          const existingIdx = comments.findIndex((c) => c.id === cid);
+          if (existingIdx < 0) {
+            const rawPanels = Array.isArray(payload.panels) ? (payload.panels as Array<{ id?: string; title?: string }>) : [];
+            const elem = payload.element && typeof payload.element === "object"
+              ? (payload.element as { id?: string; panel?: string })
+              : undefined;
+            const anchor = elem?.id || elem?.panel || rawPanels.map((p) => p.id || p.title).filter(Boolean).join(", ") || "area";
+            const rawKeys = elem?.id ? [elem.id] : rawPanels.map((p) => p.id).filter((x): x is string => Boolean(x));
+            const contentKeys = rawKeys.filter((k) => k !== "header");
+            const anchorKeys = contentKeys.length > 0 ? contentKeys : rawKeys;
+            const reg = payload.region && typeof payload.region === "object"
+              ? (payload.region as { x: number; y: number; width: number; height: number })
+              : { x: 0, y: 0, width: 0, height: 0 };
+            comments = [
+              ...comments,
+              { id: cid, target: anchor, text: payload.text, region: reg, replies: [], anchorKeys },
+            ];
+            bridge.comments = comments;
+            refresh();
           }
         }
         break;
