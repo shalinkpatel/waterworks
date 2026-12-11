@@ -14,6 +14,7 @@ import {
   type DraftSelection,
   type TuiInteractionBridge,
 } from "./components";
+import { renderMathImage, renderSvgImage, setPreferKittyPng } from "./math";
 import { detectTuiThemeMode, getTuiPalette, getTuiThemeMode, setTuiThemeMode } from "./theme";
 
 interface Credentials {
@@ -224,6 +225,26 @@ async function main() {
     theme: getTuiPalette().theme,
     mouse: true,
     keys: (key) => {
+      if (key.name === "mouse" && key.mouse) {
+        if (
+          !app.session.getValue("/__wwComposerOpen") &&
+          !app.session.getValue("/__wwCommentsOpen") &&
+          !bridge.mode
+        ) {
+          const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
+          const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+          if (key.mouse.action === "scroll-down" || key.mouse.action === "scroll-up") {
+            const delta = key.mouse.action === "scroll-down" ? 1 : -1;
+            const next = Math.max(0, Math.min(max, cur + delta));
+            if (next !== cur) {
+              app.session.setValue("/__wwScrollIdx", next);
+              app.tui.redraw();
+            }
+            return true;
+          }
+        }
+        return false;
+      }
       if (!key.alone) return false;
       if (app.session.getValue("/__wwComposerOpen")) return false;
       if (app.session.getValue("/__wwCommentsOpen")) {
@@ -252,6 +273,7 @@ async function main() {
         const next = setTuiThemeMode(getTuiThemeMode() === "light" ? "dark" : "light");
         Object.assign(app.tui.frame.theme, next.theme);
         app.tui.redraw();
+        schedulePrewarm(currentSpec);
         return true;
       }
       const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
@@ -340,7 +362,79 @@ async function main() {
     process.env.KITTY_WINDOW_ID
   ) {
     app.tui.frame.graphics = true;
+    setPreferKittyPng(true);
   }
+
+  let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
+  let prewarmGen = 0;
+  const cancelPrewarm = () => {
+    prewarmGen++;
+    if (prewarmTimer) {
+      clearTimeout(prewarmTimer);
+      prewarmTimer = undefined;
+    }
+  };
+  const schedulePrewarm = (spec: Spec | null) => {
+    cancelPrewarm();
+    if (!spec?.elements || stopped) return;
+    const gen = prewarmGen;
+    const tasks: Array<() => void> = [];
+    const seen = new Set<string>();
+    const mathColor = getTuiPalette().mathColor;
+    const inlineRe = /(\\\(.+?\\\)|\$[^$\n]+\$)/g;
+    const queueInline = (str: unknown) => {
+      if (typeof str !== "string" || (!str.includes("$") && !str.includes("\\("))) return;
+      inlineRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = inlineRe.exec(str)) !== null) {
+        const tok = m[0];
+        const latex = tok.startsWith("\\(") ? tok.slice(2, -2) : tok.slice(1, -1);
+        const k = `i\0${latex}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          tasks.push(() => { renderMathImage(latex, { display: false, color: mathColor, maxWidthPx: 960 }); });
+        }
+      }
+    };
+    for (const el of Object.values(spec.elements)) {
+      const p = (el.props || {}) as Record<string, unknown>;
+      if (el.type === "Equation" && typeof p.latex === "string") {
+        const k = `d\0${p.latex}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          tasks.push(() => { renderMathImage(p.latex as string, { display: true, color: mathColor, maxWidthPx: 2600 }); });
+        }
+        queueInline(p.prose);
+        if (Array.isArray(p.vars)) {
+          for (const v of p.vars as Array<{ sym?: string; desc?: string }>) {
+            if (typeof v.sym === "string") queueInline(`$${v.sym}$`);
+            queueInline(v.desc);
+          }
+        }
+      } else if (el.type === "Markdown" || el.type === "Callout") {
+        queueInline(p.content);
+      } else if (el.type === "Figure" && typeof p.svg === "string") {
+        const k = `s\0${p.svg.slice(0, 128)}\0${p.svg.length}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          tasks.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 3000 }); });
+        }
+      }
+    }
+    let idx = 0;
+    const step = () => {
+      if (stopped || gen !== prewarmGen || idx >= tasks.length) return;
+      tasks[idx++]();
+      if (idx < tasks.length) {
+        prewarmTimer = setTimeout(step, 16);
+        prewarmTimer.unref?.();
+      }
+    };
+    if (tasks.length > 0) {
+      prewarmTimer = setTimeout(step, 80);
+      prewarmTimer.unref?.();
+    }
+  };
 
   const applyMessage = (msg: WireMessage) => {
     if (msg.sequence <= sequence) return;
@@ -377,6 +471,7 @@ async function main() {
           };
         }
         refresh();
+        schedulePrewarm(currentSpec);
         break;
       }
 

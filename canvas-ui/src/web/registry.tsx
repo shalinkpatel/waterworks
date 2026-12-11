@@ -1,7 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { mathjax } from "mathjax-full/js/mathjax.js";
 import { TeX } from "mathjax-full/js/input/tex.js";
-import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
+import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
+import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
+import "mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js";
+import "mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js";
+import "mathjax-full/js/input/tex/mathtools/MathtoolsConfiguration.js";
+import "mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js";
+import "mathjax-full/js/input/tex/color/ColorConfiguration.js";
+import "mathjax-full/js/input/tex/braket/BraketConfiguration.js";
+import "mathjax-full/js/input/tex/cancel/CancelConfiguration.js";
+import "mathjax-full/js/input/tex/cases/CasesConfiguration.js";
+import "mathjax-full/js/input/tex/empheq/EmpheqConfiguration.js";
+import "mathjax-full/js/input/tex/extpfeil/ExtpfeilConfiguration.js";
+import "mathjax-full/js/input/tex/unicode/UnicodeConfiguration.js";
+import "mathjax-full/js/input/tex/upgreek/UpgreekConfiguration.js";
+import "mathjax-full/js/input/tex/bbox/BboxConfiguration.js";
+import "mathjax-full/js/input/tex/enclose/EncloseConfiguration.js";
 import { SVG } from "mathjax-full/js/output/svg.js";
 import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
 import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
@@ -11,7 +26,7 @@ import {
   type ComponentRegistry,
   type ComponentRenderProps,
 } from "@json-render/react";
-import { computeLinePaths, formatNumber } from "../catalog";
+import { computeLinePaths, formatNumber } from "../utils";
 import {
   extractSvgMathSymbols,
   hitTestSvgSymbols,
@@ -27,8 +42,11 @@ import { computePlotLayout, placePlotLabels, seriesColor, type PlotProps } from 
 // Real MathJax v3 SVG typesetting (self-contained TeX vector glyphs, zero external fonts/CDN).
 const mjAdaptor = liteAdaptor();
 SafeHandler(RegisterHTMLHandler(mjAdaptor));
-const mjDisabled = new Set(["html", "noerrors", "noundefined"]);
-const mjPackages = (AllPackages as string[]).filter((n) => !mjDisabled.has(n));
+const mjPackages = [
+  "base", "ams", "newcommand", "boldsymbol", "mathtools", "textmacros",
+  "color", "braket", "cancel", "cases", "empheq", "extpfeil",
+  "unicode", "upgreek", "bbox", "enclose",
+];
 const mjInput = new TeX({ packages: mjPackages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
 const mjOutput = new SVG({ fontCache: "none", mtextInheritFont: false });
 const mjDoc = mathjax.document("", {
@@ -89,7 +107,7 @@ function getMathSymbols(key: string, html: string): SvgMathSymbol[] {
 function MathHtml({ latex, display = false }: { latex: string; display?: boolean }) {
   const glossary = React.useContext(GlossaryContext);
   const [tip, setTip] = useState<{ x: number; y: number; entry: GlossaryEntry } | null>(null);
-  const html = renderMathJaxSvg(latex, display);
+  const html = useMemo(() => renderMathJaxSvg(latex, display), [latex, display]);
   const syms = useMemo(
     () => (glossary.size > 0 ? getMathSymbols(`${display ? 1 : 0}\0${latex}`, html) : []),
     [glossary, display, latex, html],

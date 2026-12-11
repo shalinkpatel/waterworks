@@ -2,7 +2,7 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createStateStore, type Spec, type StateModel, type StateStore } from "@json-render/core";
 import { JSONUIProvider, Renderer } from "@json-render/react";
-import { applyPatches } from "../catalog";
+import { applyPatches } from "../utils";
 import { buildGlossaryFromSpec } from "../glossary";
 import { GlossaryContext, mathJaxCss, webRegistry } from "./registry";
 

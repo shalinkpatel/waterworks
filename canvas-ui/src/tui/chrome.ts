@@ -810,6 +810,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
 interface VarHoverState {
   mathHits: RenderedMathHit[];
   glossary: Glossary;
+  glossarySpec: unknown;
   hover: { x: number; y: number; entry: GlossaryEntry } | null;
   lastScrollIdx: number;
 }
@@ -819,7 +820,7 @@ const varHoverStates = new WeakMap<object, VarHoverState>();
 function getVarHoverState(session: object): VarHoverState {
   let st = varHoverStates.get(session);
   if (!st) {
-    st = { mathHits: [], glossary: new Map(), hover: null, lastScrollIdx: 0 };
+    st = { mathHits: [], glossary: new Map(), glossarySpec: null, hover: null, lastScrollIdx: 0 };
     varHoverStates.set(session, st);
   }
   return st;
@@ -895,7 +896,12 @@ interface VarHoverProps extends RootProps {
   hoverState: VarHoverState;
 }
 
-const varHoverPrimitive = definePrimitive<Empty, Empty, VarHoverProps>({
+interface VarHoverParts {
+  readonly Root: RootFunction<Empty, Empty, VarHoverProps>;
+  readonly Surface: PartFunction<Empty, Empty, VarHoverProps>;
+}
+
+const varHoverPrimitive = definePrimitive<Empty, Empty, VarHoverProps, VarHoverParts>({
   name: "ww-var-hover",
   state: () => ({}),
   api: () => ({}),
@@ -948,7 +954,10 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
     bridge.hits = [];
   }
   vhState.mathHits = [];
-  vhState.glossary = buildGlossaryFromNode(body);
+  if (vhState.glossarySpec !== ctx.session.spec) {
+    vhState.glossary = buildGlossaryFromNode(body);
+    vhState.glossarySpec = ctx.session.spec;
+  }
 
   // Passive bottom-layer hover listener: receives mouse-move only after Plot/FlowGraph/Footer/Overlay.
   if (!bridge?.mode && !Boolean(ctx.session.getValue("/__wwCommentsOpen"))) {
