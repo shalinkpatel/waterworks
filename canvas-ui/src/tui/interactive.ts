@@ -264,7 +264,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       }
 
       // Key raster cache by raw spec element props identity + hidden set + targetPx + theme mode so live patches and theme flips always redraw while 60fps hover skips SVG generation!
-      const targetPx = inner.columns >= 80 ? 2000 : 1300;
+      const targetPx = inner.columns >= 80 ? 3000 : 2000;
       const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
       const rKey = `${pal.mode}|${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
       if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
@@ -649,7 +649,7 @@ const flowGraphPrimitive = definePrimitive<FlowTuiState, Empty, FlowTuiProps, Fl
         ? wrapInlineMathLine(stripMd(String(props.caption)), inner.columns)
         : [];
       const iRect = imgRectFor(rect, capLines.length);
-      const targetPx = inner.columns >= 80 ? 2000 : 1300;
+      const targetPx = inner.columns >= 80 ? 3000 : 2000;
       const manSig = manual ? [...manual].sort().join(",") : "opt";
       const rKey = `${getTuiPalette().mode}|${props.capSig}|${manSig}|${targetPx}`;
       if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {

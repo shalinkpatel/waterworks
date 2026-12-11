@@ -283,7 +283,7 @@ const Equation = (ctx: ComponentRenderContext) => {
   const raster = renderMathImage(latex, {
     display: true,
     color: getTuiPalette().mathColor,
-    maxWidthPx: 2600,
+    maxWidthPx: 3800,
   });
   if (raster && remainingTotal >= 1) {
     const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
@@ -330,7 +330,7 @@ const Figure = (ctx: ComponentRenderContext) => {
       ? wrapInlineMathLine(stripMd(String(props.caption)), inner.columns)
       : [];
   const availRows = Math.max(1, inner.y + inner.rows - row - capLines.length);
-  const targetPx = inner.columns >= 80 ? 2000 : 1300;
+  const targetPx = inner.columns >= 80 ? 3000 : 2000;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
   if (raster && availRows >= 1) {
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
