@@ -30,6 +30,8 @@ test("catalog registers all 16 standard TUI components plus 9 custom exploration
   assert.ok(prompt.includes("canvasAction"));
   const raster = renderMathImage("S(w) = \\lambda \\cdot \\frac{M_w}{L} - Q_w^2", { maxWidthPx: 400 });
   assert.ok(raster && raster.image.width > 0 && raster.image.height > 0 && raster.widthEx > 0, "MathJax + resvg renders equation to RGBA image");
+  const underbrace = renderMathImage("\\underbrace{a + b}_{\\text{nested svg}} + s \\xrightarrow{w_e} t", { maxWidthPx: 600 });
+  assert.ok(underbrace && underbrace.image.width > 0 && underbrace.image.height > 0, "Nested stretchy <svg> in \\underbrace and \\xrightarrow does not truncate");
   const svgRaster = renderSvgImage('<svg viewBox="0 0 240 80" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="232" height="72" rx="6" fill="#f0fdfa" stroke="#0f766e"/><text x="120" y="44" text-anchor="middle" font-size="14" fill="#18181b">Delphi</text></svg>', { maxWidthPx: 480 });
   assert.ok(svgRaster && svgRaster.image.width > 0 && svgRaster.image.height > 0 && svgRaster.aspect > 2.5, "resvg rasterizes SVG figure with text to RGBA image");
 });

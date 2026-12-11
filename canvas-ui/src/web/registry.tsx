@@ -19,7 +19,7 @@ SafeHandler(RegisterHTMLHandler(mjAdaptor));
 const mjDisabled = new Set(["html", "noerrors", "noundefined"]);
 const mjPackages = (AllPackages as string[]).filter((n) => !mjDisabled.has(n));
 const mjInput = new TeX({ packages: mjPackages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
-const mjOutput = new SVG({ fontCache: "none", mtextInheritFont: true });
+const mjOutput = new SVG({ fontCache: "none", mtextInheritFont: false });
 const mjDoc = mathjax.document("", {
   InputJax: mjInput,
   OutputJax: mjOutput,
@@ -36,8 +36,13 @@ function renderMathJaxSvg(latex: string, display: boolean): string {
     mjInput.reset();
     const node = mjDoc.convert(latex, { display });
     const html = mjAdaptor.outerHTML(node);
-    const m = /<svg\b[\s\S]*?<\/svg>/.exec(html);
-    out = m ? m[0] : latex;
+    // Greedy match so nested <svg> elements (e.g. \underbrace, \xrightarrow) never truncate early.
+    const m = /<svg\b[\s\S]*<\/svg>/.exec(html);
+    if (m) {
+      out = display ? m[0].replace(/\sstyle="vertical-align:[^"]*"/, "") : m[0];
+    } else {
+      out = latex;
+    }
   } catch {
     out = latex;
   }

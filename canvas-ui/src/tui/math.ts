@@ -27,7 +27,7 @@ function getConverter(): MathConverter {
   const disabled = new Set(["html", "noerrors", "noundefined"]);
   const packages = (AllPackages as string[]).filter((name) => !disabled.has(name));
   const input = new TeX({ packages, maxBuffer: 20_000, maxMacros: 1_000, tags: "none" });
-  const output = new SVG({ fontCache: "none", mtextInheritFont: true, unknownFamily: "serif" });
+  const output = new SVG({ fontCache: "none", mtextInheritFont: false, unknownFamily: "serif" });
   const document = mathjax.document("", {
     InputJax: input,
     OutputJax: output,
@@ -118,7 +118,8 @@ export function renderMathImage(
     input.reset();
     const node = document.convert(trimmed, { display });
     const html = adaptor.outerHTML(node);
-    const match = /<svg\b[\s\S]*?<\/svg>/.exec(html);
+    // Greedy match so nested stretchy <svg>s (\underbrace, \xrightarrow) never truncate early.
+    const match = /<svg\b[\s\S]*<\/svg>/.exec(html);
     if (!match || match[0].includes('data-mml-node="merror"')) {
       cacheSet(key, null);
       return null;
@@ -163,13 +164,13 @@ const svgCache = new Map<string, SvgRaster | null>();
 const MAX_SVG_CACHE = 64;
 
 const TUI_SVG_VARS: Record<string, string> = {
-  "--bg": "#0f1115",
-  "--surface": "#171b22",
-  "--surface-2": "#1f2530",
-  "--card": "#171b22",
-  "--viz-bg": "#13171f",
-  "--border": "#2e3748",
-  "--code-bd": "#333d50",
+  "--bg": "none",
+  "--surface": "none",
+  "--surface-2": "none",
+  "--card": "none",
+  "--viz-bg": "none",
+  "--border": "#334155",
+  "--code-bd": "#334155",
   "--ink": "#e6edf3",
   "--text": "#e6edf3",
   "--muted": "#9aa7b8",
@@ -191,10 +192,10 @@ const TUI_SVG_VARS: Record<string, string> = {
   "--purple-soft": "#231645",
   "--purple-bd": "#4c1d95",
   "--purple-ink": "#ddd6fe",
-  "--svg-panel": "#191f2a",
-  "--svg-card": "#12161f",
-  "--svg-border": "#2e3748",
-  "--svg-grid": "#222938",
+  "--svg-panel": "none",
+  "--svg-card": "none",
+  "--svg-border": "#3b475c",
+  "--svg-grid": "#273042",
   "--svg-axis": "#64748b",
   "--svg-ink": "#f1f5f9",
   "--svg-sub": "#cbd5e1",
@@ -225,14 +226,13 @@ const TUI_SVG_VARS: Record<string, string> = {
   "--bad": "#f87171",
   "--solo-bg": "#262e3d",
   "--solo-bd": "#475569",
-  "--dot-ring": "#12161f",
+  "--dot-ring": "#0f1115",
   "--pill-node-A": "#1d4ed8",
   "--pill-node-T": "#0f766e",
 };
 
 /**
- * Rasterizes an arbitrary self-contained SVG string into a Kitty-graphics `tui` Image via resvg.
- * Resolves CSS custom properties (`var(--...)`) to a dark-terminal palette and honors `.mono` text.
+ * Rasterizes an arbitrary self-contained SVG string into a transparent-background Kitty-graphics `tui` Image via resvg.
  */
 export function renderSvgImage(
   rawSvg: string,
@@ -248,13 +248,6 @@ export function renderSvgImage(
     .replace(/class="mono"/g, 'font-family="DejaVu Sans Mono, monospace"');
   if (!/xmlns=/.test(svg.slice(0, 200))) {
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
-  const vb = /\bviewBox="([^"]+)"/.exec(svg);
-  if (vb) {
-    const p = vb[1].trim().split(/\s+/).map(Number);
-    if (p.length === 4 && p.every(Number.isFinite)) {
-      svg = svg.replace(/(<svg\b[^>]*>)/i, `$1<rect x="${p[0]}" y="${p[1]}" width="${p[2]}" height="${p[3]}" rx="8" fill="#171a21"/>`);
-    }
   }
   const key = `${maxWidthPx}\0${svg}`;
   if (svgCache.has(key)) return svgCache.get(key) ?? null;
