@@ -198,7 +198,7 @@ function syncSpec() {
     return;
   }
   if (!specLoading) {
-    specLoading = import("./spec.js")
+    specLoading = import(`./spec.js?t=${Date.now()}`)
       .then((mod) => {
         const handle = mod.mountSpecRenderer(container, { onAction: sendAction });
         specRuntime = { mod, handle, version: 0, appliedPatches: 0, appliedDataSeq: 0, effectiveSpec: null };
