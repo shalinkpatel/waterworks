@@ -29,6 +29,10 @@ const mjDoc = mathjax.document("", {
 });
 const mathSvgCache = new Map<string, string>();
 
+export function mathJaxCss(): string {
+  return mjAdaptor.textContent(mjOutput.styleSheet(mjDoc) as never);
+}
+
 function renderMathJaxSvg(latex: string, display: boolean): string {
   const key = `${display ? 1 : 0}\0${latex}`;
   const cached = mathSvgCache.get(key);
@@ -37,14 +41,8 @@ function renderMathJaxSvg(latex: string, display: boolean): string {
   try {
     mjInput.reset();
     const node = mjDoc.convert(latex, { display });
-    const html = mjAdaptor.outerHTML(node);
-    // Greedy match so nested <svg> elements (e.g. \underbrace, \xrightarrow) never truncate early.
-    const m = /<svg\b[\s\S]*<\/svg>/.exec(html);
-    if (m) {
-      out = display ? m[0].replace(/\sstyle="vertical-align:[^"]*"/, "") : m[0];
-    } else {
-      out = latex;
-    }
+    // Emit official MathJax <mjx-container jax="SVG"> verbatim (zero regex slicing, zero attribute stripping).
+    out = mjAdaptor.outerHTML(node);
   } catch {
     out = latex;
   }

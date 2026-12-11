@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createStateStore, type Spec, type StateModel, type StateStore } from "@json-render/core";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { applyPatches } from "../catalog";
-import { webRegistry } from "./registry";
+import { mathJaxCss, webRegistry } from "./registry";
 
 export { applyPatches };
 
@@ -228,11 +228,10 @@ const SPEC_STYLES = `
 .ww-eq-box { display: flex; flex-direction: column; background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; }
 .ww-card .ww-eq-box { background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 10px 14px; }
 .ww-eq-prose { font-size: 13px; color: var(--ww-muted); margin: 0 0 8px; line-height: 1.5; }
-.ww-eq-math { overflow-x: auto; overflow-y: visible; margin: 4px 0; padding: 4px 2px; font-size: 1.05rem; color: var(--ww-text); }
-.ww-math-display { display: block; text-align: center; margin: 0.15rem 0; }
-.ww-math-display > svg { display: inline-block; max-width: 100%; height: auto; }
+.ww-eq-math { overflow-x: auto; margin: 2px 0; padding: 10px 6px; font-size: 1.04rem; color: var(--ww-text); }
+.ww-math-display { display: block; text-align: center; }
+.ww-math-display mjx-container[jax="SVG"][display="true"] { margin: 0.2rem 0; }
 .ww-math-inline { display: inline; }
-.ww-math-inline > svg { display: inline; max-width: none; }
 .ww-var-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ww-border); font-size: 11.5px; color: var(--ww-muted); line-height: 1.45; }
 .ww-eq-note { font-family: var(--ww-mono); font-size: 11px; color: var(--ww-faint); margin-top: 6px; }
 
@@ -352,7 +351,7 @@ function ensureStyles(): void {
   if (typeof document === "undefined" || document.getElementById("ww-spec-styles")) return;
   const style = document.createElement("style");
   style.id = "ww-spec-styles";
-  style.textContent = SPEC_STYLES;
+  style.textContent = `${mathJaxCss()}\n${SPEC_STYLES}`;
   document.head.appendChild(style);
 }
 
