@@ -1666,7 +1666,7 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
       return false;
     };
 
-    const Surface = slot("surface", { focusable: true, trap: true, keys, mouse, draw });
+    const Surface = slot("surface", { focusable: true, keys, mouse, draw });
     return { Root, Surface };
   },
 });
@@ -2473,7 +2473,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
       return true;
     };
 
-    const Surface = slot("surface", { focusable: true, trap: true, keys, mouse, draw });
+    const Surface = slot("surface", { focusable: true, keys, mouse, draw });
     return { Root, Surface };
   },
 });

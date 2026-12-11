@@ -184,6 +184,7 @@ async function main() {
       if (nextMode) {
         app.session.setValue("/__wwComposerOpen", false);
         app.session.setValue("/__wwCommentsOpen", false);
+        app.tui.frame.focused = "__ww_overlay/surface";
       }
       app.tui.redraw();
     },
@@ -193,6 +194,9 @@ async function main() {
       app.session.setValue("/__wwComposerOpen", false);
       app.session.setValue("/__wwCommentDetailOpen", false);
       app.session.setValue("/__wwCommentsOpen", next);
+      if (next) {
+        app.tui.frame.focused = "__ww_comments_modal/surface";
+      }
       app.tui.redraw();
     },
     onPickComplete: (draft: DraftSelection) => {
