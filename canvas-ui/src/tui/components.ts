@@ -12,7 +12,7 @@ import {
   type ComponentRenderContext,
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
-import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage, renderSvgImage } from "./math";
+import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, recordMathHit, renderMathImage, renderSvgImage } from "./math";
 import { getTuiPalette } from "./theme";
 import {
   centeredRect,
@@ -283,7 +283,7 @@ const Equation = (ctx: ComponentRenderContext) => {
   const raster = renderMathImage(latex, {
     display: true,
     color: getTuiPalette().mathColor,
-    maxWidthPx: 3800,
+    maxWidthPx: 4800,
   });
   if (raster && remainingTotal >= 1) {
     const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
@@ -292,7 +292,9 @@ const Equation = (ctx: ComponentRenderContext) => {
     const imgRows = Math.max(1, Math.ceil(naturalRows * scale));
     const imgCols = Math.min(inner.columns, Math.max(4, Math.round(naturalCols * scale)));
     const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
-    drawCachedImage(ctx.frame, { x: xOff, y: row, columns: imgCols, rows: imgRows }, raster.image, raster.png);
+    const imgRect: Rect = { x: xOff, y: row, columns: imgCols, rows: imgRows };
+    drawCachedImage(ctx.frame, imgRect, raster.image, raster.png);
+    recordMathHit(imgRect, raster, latex);
     row += imgRows;
   } else if (row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row++, latex, { ...ctx.frame.theme.primary, bold: true }, inner);
@@ -330,7 +332,7 @@ const Figure = (ctx: ComponentRenderContext) => {
       ? wrapInlineMathLine(stripMd(String(props.caption)), inner.columns)
       : [];
   const availRows = Math.max(1, inner.y + inner.rows - row - capLines.length);
-  const targetPx = inner.columns >= 80 ? 3000 : 2000;
+  const targetPx = inner.columns >= 80 ? 3750 : 2500;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
   if (raster && availRows >= 1) {
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));

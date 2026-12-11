@@ -12,6 +12,15 @@ import {
   type ComponentRenderProps,
 } from "@json-render/react";
 import { computeLinePaths, formatNumber } from "../catalog";
+import {
+  extractSvgMathSymbols,
+  hitTestSvgSymbols,
+  lookupGlossary,
+  normalizeSymbolKey,
+  type Glossary,
+  type GlossaryEntry,
+  type SvgMathSymbol,
+} from "../glossary";
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut, type FlowGraphProps } from "../flow";
 import { computePlotLayout, placePlotLabels, seriesColor, type PlotProps } from "../plot";
 
@@ -62,9 +71,67 @@ function renderMathJaxSvg(latex: string, display: boolean): string {
   return out;
 }
 
+export const GlossaryContext = React.createContext<Glossary>(new Map());
+const mathSymbolCache = new Map<string, SvgMathSymbol[]>();
+
+function getMathSymbols(key: string, html: string): SvgMathSymbol[] {
+  const hit = mathSymbolCache.get(key);
+  if (hit) return hit;
+  const syms = extractSvgMathSymbols(html);
+  if (mathSymbolCache.size >= 1024) {
+    const oldest = mathSymbolCache.keys().next().value;
+    if (oldest !== undefined) mathSymbolCache.delete(oldest);
+  }
+  mathSymbolCache.set(key, syms);
+  return syms;
+}
+
 function MathHtml({ latex, display = false }: { latex: string; display?: boolean }) {
+  const glossary = React.useContext(GlossaryContext);
+  const [tip, setTip] = useState<{ x: number; y: number; entry: GlossaryEntry } | null>(null);
   const html = renderMathJaxSvg(latex, display);
-  return <span className={display ? "ww-math-display" : "ww-math-inline"} dangerouslySetInnerHTML={{ __html: html }} />;
+  const syms = useMemo(
+    () => (glossary.size > 0 ? getMathSymbols(`${display ? 1 : 0}\0${latex}`, html) : []),
+    [glossary, display, latex, html],
+  );
+  const hasAnyMatch = useMemo(() => {
+    if (glossary.size === 0) return false;
+    if (syms.some((s) => lookupGlossary(s.key, glossary))) return true;
+    return !display && Boolean(lookupGlossary(normalizeSymbolKey(latex), glossary));
+  }, [glossary, syms, display, latex]);
+
+  const onMove = React.useCallback(
+    (e: React.MouseEvent<HTMLSpanElement>) => {
+      if (!hasAnyMatch) return;
+      const svgEl = e.currentTarget.querySelector("svg");
+      const rect = (svgEl ?? e.currentTarget).getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = (e.clientY - rect.top) / rect.height;
+      let entry = hitTestSvgSymbols(syms, glossary, nx, ny, display ? 0.02 : 0.08, display ? 0.06 : 0.35);
+      if (!entry && !display) entry = lookupGlossary(normalizeSymbolKey(latex), glossary);
+      if (entry) setTip({ x: e.clientX, y: e.clientY, entry });
+      else setTip(null);
+    },
+    [hasAnyMatch, syms, glossary, display, latex],
+  );
+
+  return (
+    <span
+      className={`${display ? "ww-math-display" : "ww-math-inline"}${hasAnyMatch ? " ww-var-hoverable" : ""}`}
+      onMouseMove={hasAnyMatch ? onMove : undefined}
+      onMouseLeave={hasAnyMatch ? () => setTip(null) : undefined}
+    >
+      <span dangerouslySetInnerHTML={{ __html: html }} />
+      {tip ? (
+        <span className="ww-plot-tip ww-var-tip" style={{ left: `${tip.x}px`, top: `${tip.y}px` }}>
+          <strong>{tip.entry.sym}</strong>
+          {"\n"}
+          {tip.entry.desc}
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 // Editorial report palette matching deep-mesa-a3tm (teal primary, slate baseline, amber highlight).

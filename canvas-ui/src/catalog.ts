@@ -23,6 +23,7 @@ const customComponentDefinitions = {
       title: z.string(),
       subtitle: z.string().optional(),
       pills: z.array(z.object({ label: z.string(), value: z.string() })).optional(),
+      glossary: z.record(z.string(), z.string()).optional(),
       size: z.number().optional(),
     }),
     slots: [],

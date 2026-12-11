@@ -3,7 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { createStateStore, type Spec, type StateModel, type StateStore } from "@json-render/core";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { applyPatches } from "../catalog";
-import { mathJaxCss, webRegistry } from "./registry";
+import { buildGlossaryFromSpec } from "../glossary";
+import { GlossaryContext, mathJaxCss, webRegistry } from "./registry";
 
 export { applyPatches };
 
@@ -329,6 +330,8 @@ const SPEC_STYLES = `
 .ww-plot-svg-wrap > svg { width: 100%; height: auto !important; display: block; }
 .ww-plot-tip { position: absolute; pointer-events: none; z-index: 20; background: var(--ww-surface); color: var(--ww-text); border: 1px solid var(--ww-border-strong); border-radius: 8px; padding: 8px 11px; font-size: 12px; line-height: 1.45; box-shadow: 0 6px 20px #0003; max-width: 280px; white-space: pre-line; transform: translate(-50%, -100%); margin-top: -10px; }
 .ww-plot-tip strong { color: var(--ww-accent); }
+.ww-plot-tip.ww-var-tip { position: fixed; z-index: 60; max-width: 340px; }
+.ww-math-inline.ww-var-hoverable, .ww-math-display.ww-var-hoverable { cursor: help; }
 .ww-slider { display: flex; flex-direction: column; gap: 4px; min-width: 170px; flex: 1 1 170px; }
 .ww-slider-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; color: var(--ww-muted); }
 .ww-slider-val { font-family: var(--ww-mono); font-weight: 700; color: var(--ww-text); font-size: 12.5px; }
@@ -394,11 +397,14 @@ export function mountSpecRenderer(container: HTMLElement, options: SpecMountOpti
       root.render(null);
       return;
     }
+    const glossary = buildGlossaryFromSpec(spec);
     root.render(
       <div className="ww-spec">
-        <JSONUIProvider registry={webRegistry} store={store} handlers={handlers}>
-          <Renderer spec={spec} registry={webRegistry} />
-        </JSONUIProvider>
+        <GlossaryContext.Provider value={glossary}>
+          <JSONUIProvider registry={webRegistry} store={store} handlers={handlers}>
+            <Renderer spec={spec} registry={webRegistry} />
+          </JSONUIProvider>
+        </GlossaryContext.Provider>
       </div>,
     );
   }

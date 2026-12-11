@@ -4,6 +4,7 @@ import type { Spec } from "@json-render/core";
 import { createTestTui } from "@json-render/tui";
 import { createImage } from "tui";
 import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./catalog";
+import { buildGlossaryFromSpec, hitTestSvgSymbols, lookupGlossary, normalizeSymbolKey } from "./glossary";
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
 import { computePlotLayout, renderPlotSvg } from "./plot";
 import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
@@ -467,8 +468,8 @@ test("flow.ts min-cut solver, plot.ts edge cases, Slider fractional step, and Ki
   realFrame.graphics = true;
   realFrame.graphicsOut = [];
   const rect = { x: 0, y: 0, columns: 4, rows: 2 };
-  // Each 2000x2000 image accounts for 16MB -> 5 images (80MB) exceed 72MB VRAM cap, forcing eviction of img 0!
-  const imgs = Array.from({ length: 5 }, () => createImage(new Uint8Array(4), 2000, 2000));
+  // Each 2000x2000 image accounts for 16MB -> 7 images (112MB) exceed 96MB VRAM cap, forcing eviction of img 0!
+  const imgs = Array.from({ length: 7 }, () => createImage(new Uint8Array(4), 2000, 2000));
   for (const im of imgs) drawCachedImage(realFrame, rect, im, dummyPng);
   const evicted = realFrame.graphicsOut.some((s) => s.includes("a=d,d=I,"));
   assert.ok(evicted, "Kitty LRU must emit uppercase d=I eviction to free terminal VRAM");
@@ -517,4 +518,65 @@ test("TUI theme auto-detection (OSC 11) and light/dark palettes switch math, foo
   compTui.press("enter");
   compTui.settle();
   assert.equal(sent, "fix spacing", "pressing Enter in Composer Textarea must trigger wwSendComment");
+});
+
+test("glossary symbol extraction and TUI variable hover tooltip", () => {
+  const spec = {
+    root: "root",
+    elements: {
+      root: { type: "Stack", props: { direction: "vertical", gap: 1 }, children: ["hdr", "eq"] },
+      hdr: {
+        type: "Header",
+        props: {
+          title: "Glossary Test",
+          glossary: {
+            "e_u(w)": "Prefill work of request u on worker w",
+            "\\kappa_u": "Marginal work per uncached block",
+            "\\tilde{u}": "Uncached miss blocks",
+            w: "Candidate routing option index",
+          },
+        },
+        children: [],
+      },
+      eq: {
+        type: "Equation",
+        props: {
+          label: "Work",
+          latex: "e_u(w) = b_u + \\kappa_u\\,\\tilde{u}",
+          vars: [{ sym: "b_u", desc: "Fixed prompt baseline work" }],
+        },
+        children: [],
+      },
+    },
+  };
+  assert.ok(catalog.validate(spec).success, "Header.glossary must pass catalog.validate");
+  const glossary = buildGlossaryFromSpec(spec);
+  assert.equal(lookupGlossary(normalizeSymbolKey("\\kappa_u"), glossary)?.desc, "Marginal work per uncached block");
+  assert.equal(lookupGlossary(normalizeSymbolKey("b_u"), glossary)?.desc, "Fixed prompt baseline work");
+
+  const wrapped = wrapWithChrome(spec, { title: "Glossary Test", status: "live" });
+  const t = createTestTui({ spec: wrapped, components: wwTuiComponents, columns: 90, rows: 24, mouse: true });
+  t.settle();
+  const raster = renderMathImage("e_u(w) = b_u + \\kappa_u\\,\\tilde{u}", { display: true });
+  assert.ok(raster && raster.symbols.length >= 4, "MathRaster must extract per-variable SVG symbols");
+  const kSym = raster.symbols.find((s) => s.key === "κ_u");
+  assert.ok(kSym, "must extract κ_u compound symbol");
+  const hit = hitTestSvgSymbols(raster.symbols, glossary, (kSym.nx0 + kSym.nx1) / 2, (kSym.ny0 + kSym.ny1) / 2);
+  assert.equal(hit?.desc, "Marginal work per uncached block");
+
+  let sawTip = false;
+  for (let y = 4; y < 14 && !sawTip; y++) {
+    for (let x = 15; x < 75 && !sawTip; x += 2) {
+      t.tui.input(`\x1b[<35;${x + 1};${y + 1}M`);
+      t.settle();
+      const scr = t.screen().join("\n");
+      if (scr.includes("Marginal work per uncached block") || scr.includes("Prefill work of request u")) {
+        sawTip = true;
+      }
+    }
+  }
+  assert.ok(sawTip, "hovering an equation variable in TUI must display its glossary tooltip");
+  t.tui.input("\x1b[<35;1;1M");
+  t.settle();
+  assert.ok(!t.screen().join("\n").includes("Marginal work per uncached block"), "moving away must dismiss variable tooltip");
 });
