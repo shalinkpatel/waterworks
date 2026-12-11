@@ -605,7 +605,14 @@ const Figure = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as Record<string, unknown>;
   const title = typeof props.title === "string" ? props.title : undefined;
   const tag = typeof props.tag === "string" ? props.tag : undefined;
-  const inner = drawCardBox(ctx.frame, ctx.rect, title, tag);
+  const pct = typeof props.maxWidthPct === "number" ? Math.max(15, Math.min(100, props.maxWidthPct)) : 100;
+  const cardRect = pct < 100
+    ? (() => {
+        const w = Math.max(24, Math.floor((ctx.rect.columns * pct) / 100));
+        return { x: ctx.rect.x + Math.floor((ctx.rect.columns - w) / 2), y: ctx.rect.y, columns: w, rows: ctx.rect.rows };
+      })()
+    : ctx.rect;
+  const inner = drawCardBox(ctx.frame, cardRect, title, tag);
   if (inner.rows <= 0 || inner.columns <= 0) return;
 
   let row = inner.y;
@@ -1378,13 +1385,17 @@ function estimateNodeRows(
     case "Plot":
     case "FlowGraph": {
       // Content aspect ratio sizes the container vertically given horizontal innerCols!
+      const pct = node.type === "Figure" && typeof np.maxWidthPct === "number"
+        ? Math.max(15, Math.min(100, np.maxWidthPct))
+        : 100;
+      const effInnerCols = Math.max(20, Math.floor((cols * pct) / 100) - 4);
       const fallbackAsp = node.type === "FlowGraph" ? 920 / 310 : node.type === "Plot"
         ? (typeof np.width === "number" && typeof np.height === "number" ? np.width / (np.height + 28) : 920 / 368)
         : undefined;
       const asp = svgAspect(np.svg, np.aspect ?? fallbackAsp);
-      const imgRows = Math.max(3, Math.min(44, Math.round(innerCols / (asp * 2.0))));
-      const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, innerCols).length : 0;
-      const capRows = typeof np.caption === "string" && np.caption ? wrapInlineMathLine(np.caption, innerCols).length : 0;
+      const imgRows = Math.max(3, Math.min(44, Math.round(effInnerCols / (asp * 2.0))));
+      const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, effInnerCols).length : 0;
+      const capRows = typeof np.caption === "string" && np.caption ? wrapInlineMathLine(np.caption, effInnerCols).length : 0;
       return 2 + subRows + imgRows + capRows;
     }
     case "Tabs": {
@@ -1723,8 +1734,8 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
   api: () => ({}),
   slots: (slot, Root) => {
     const computeRect = (viewport: Rect): Rect => {
-      const w = Math.max(56, Math.min(viewport.columns - 2, Math.floor(viewport.columns * 0.92)));
-      const h = Math.max(14, Math.min(viewport.rows - 2, Math.floor(viewport.rows * 0.88)));
+      const w = Math.max(56, Math.min(viewport.columns - 2, Math.floor(viewport.columns * 0.80)));
+      const h = Math.max(14, Math.min(viewport.rows - 2, Math.floor(viewport.rows * 0.80)));
       const x = viewport.x + Math.max(0, Math.floor((viewport.columns - w) / 2));
       const y = viewport.y + Math.max(0, Math.floor((viewport.rows - h) / 2));
       return { x, y, columns: w, rows: h };

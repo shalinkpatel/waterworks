@@ -161,6 +161,7 @@ const customComponentDefinitions = {
       tag: z.string().optional(),
       tagTone: TagToneSchema.optional(),
       aspect: z.number().optional(),
+      maxWidthPct: z.number().optional(),
       size: z.number().optional(),
     }),
     slots: [],
