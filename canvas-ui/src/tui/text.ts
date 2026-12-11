@@ -1,5 +1,4 @@
 import {
-  defaultTheme,
   drawBox,
   inset,
   text,
@@ -10,18 +9,11 @@ import {
 } from "tui";
 import type { ComponentRenderContext } from "@json-render/tui";
 import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage } from "./math";
+import { DARK_PALETTE, getTuiPalette } from "./theme";
 
 export type Empty = Record<string, never>;
 
-export const wwTuiTheme: Theme = {
-  ...defaultTheme,
-  primary: { fg: "#2dd4bf", bold: true },
-  success: { fg: "#2dd4bf" },
-  highlight: { fg: "#fbbf24", bold: true },
-  heading: { fg: "#f1f5f9", bold: true },
-  muted: { fg: "#94a3b8" },
-  border: { fg: "#334155" },
-};
+export const wwTuiTheme: Theme = DARK_PALETTE.theme;
 
 export const SERIES_TONES = ["primary", "muted", "highlight", "success", "code", "destructive"] as const;
 
@@ -32,21 +24,10 @@ export function toneStyle(frame: Frame, tone?: unknown): StyleInput {
   return {};
 }
 
-const COLOR_VAR_HEX: Record<string, `#${string}`> = {
-  "var(--teal)": "#2dd4bf",
-  "var(--green)": "#2dd4bf",
-  "var(--blue)": "#60a5fa",
-  "var(--accent)": "#60a5fa",
-  "var(--amber)": "#fbbf24",
-  "var(--red)": "#f87171",
-  "var(--violet)": "#a78bfa",
-  "var(--purple)": "#c4b5fd",
-  "var(--muted)": "#94a3b8",
-};
-
 export function resolveColorHex(col: string): `#${string}` {
   if (col.startsWith("#")) return col as `#${string}`;
-  return COLOR_VAR_HEX[col] || "#2dd4bf";
+  const pal = getTuiPalette();
+  return pal.colorVars[col] || pal.accentFg;
 }
 
 export function resolvePlotWidthPct(cols: number, explicitPct: unknown): number {
@@ -281,7 +262,7 @@ export function drawInlineMathLine(
     const remaining = limit - col;
     const raster = renderMathImage(latex, {
       display: false,
-      color: "#2dd4bf",
+      color: getTuiPalette().mathColor,
       maxWidthPx: 960,
     });
     if (raster && remaining >= 1) {
@@ -319,7 +300,7 @@ export function measureEquationRows(latex: string, innerCols: number): number {
   const key = `${innerCols}\0${latex}`;
   const hit = lruGet(eqRowsCache, key);
   if (hit !== undefined) return hit;
-  const raster = renderMathImage(latex, { display: true, color: "#2dd4bf", maxWidthPx: 2600 });
+  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 2600 });
   if (!raster) return 2;
   const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
   const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));

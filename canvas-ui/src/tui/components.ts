@@ -13,6 +13,7 @@ import {
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
 import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage, renderSvgImage } from "./math";
+import { getTuiPalette } from "./theme";
 import {
   centeredRect,
   drawCardBox,
@@ -184,8 +185,9 @@ const Markdown = (ctx: ComponentRenderContext) => {
     }
     const heading = /^(#{1,4})\s+(.*)$/.exec(raw);
     if (heading) {
+      const pal = getTuiPalette();
       const lvl = heading[1].length;
-      const style: StyleInput = lvl <= 2 ? { fg: "#f1f5f9", bold: true } : { fg: "#2dd4bf", bold: true };
+      const style: StyleInput = lvl <= 2 ? { fg: pal.headingFg, bold: true } : { fg: pal.accentFg, bold: true };
       for (const wl of wrapInlineMathLine(heading[2], columns)) {
         if (row >= y + rows) break;
         drawInlineMathLine(ctx.frame, x, row++, columns, wl, style, ctx.rect);
@@ -218,11 +220,12 @@ const Table = (ctx: ComponentRenderContext) => {
     for (let i = 0; i < nCols; i++) widths.push(each);
   }
 
+  const pal = getTuiPalette();
   let row = y;
   let cx = x;
   for (let c = 0; c < nCols; c++) {
     const lbl = latexToUnicode(String(columns[c]?.label ?? "")).toUpperCase();
-    text(ctx.frame, cx, row, lbl.slice(0, widths[c]), { fg: "#94a3b8", bold: true }, ctx.rect);
+    text(ctx.frame, cx, row, lbl.slice(0, widths[c]), { fg: pal.mutedFg, bold: true }, ctx.rect);
     cx += widths[c] + 2;
   }
   row++;
@@ -242,7 +245,7 @@ const Table = (ctx: ComponentRenderContext) => {
         const line = wrappedCells[c]?.[li] ?? "";
         if (line) {
           const clip: Rect = { x: rx, y: row, columns: widths[c], rows: 1 };
-          drawInlineMathLine(ctx.frame, rx, row, widths[c], line, c === 0 ? { fg: "#e2e8f0" } : ctx.frame.theme.muted, clip);
+          drawInlineMathLine(ctx.frame, rx, row, widths[c], line, c === 0 ? { fg: pal.bodyFg } : ctx.frame.theme.muted, clip);
         }
         rx += widths[c] + 2;
       }
@@ -279,7 +282,7 @@ const Equation = (ctx: ComponentRenderContext) => {
   const latex = String(props.latex ?? "");
   const raster = renderMathImage(latex, {
     display: true,
-    color: "#2dd4bf",
+    color: getTuiPalette().mathColor,
     maxWidthPx: 2600,
   });
   if (raster && remainingTotal >= 1) {
