@@ -221,6 +221,24 @@ async function main() {
         app.stop(undefined, 0);
         return true;
       }
+      if (!bridge.mode) {
+        const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
+        const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+        const setScroll = (next: number) => {
+          const clamped = Math.max(0, Math.min(max, next));
+          if (clamped !== cur) {
+            app.session.setValue("/__wwScrollIdx", clamped);
+            refresh();
+          }
+          return true;
+        };
+        if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 1);
+        if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 1);
+        if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + 3);
+        if (key.name === "pageup") return setScroll(cur - 3);
+        if (key.name === "char" && key.text === "g") return setScroll(0);
+        if (key.name === "char" && key.text === "G") return setScroll(max);
+      }
       return false;
     },
     actions: {

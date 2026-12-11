@@ -25,7 +25,7 @@ import {
   type ComponentRenderContext,
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
-import { renderMathImage } from "./math";
+import { renderMathImage, renderSvgImage } from "./math";
 
 export const wwTuiTheme: Theme = {
   ...defaultTheme,
@@ -252,7 +252,7 @@ const Header = (ctx: ComponentRenderContext) => {
     text(ctx.frame, x, row++, props.title, { bold: true }, ctx.rect);
   }
   if (typeof props.subtitle === "string" && props.subtitle && row < y + rows) {
-    text(ctx.frame, x, row++, props.subtitle, ctx.frame.theme.muted, ctx.rect);
+    drawInlineMathLine(ctx.frame, x, row++, columns, props.subtitle, ctx.frame.theme.muted, ctx.rect);
   }
   const pills = Array.isArray(props.pills) ? (props.pills as Array<{ label?: string; value?: string }>) : [];
   if (pills.length > 0 && row < y + rows) {
@@ -305,8 +305,23 @@ const Callout = (ctx: ComponentRenderContext) => {
   const content = String(props.content ?? "");
   const tone = props.tone === "amber" ? "highlight" : props.tone === "muted" ? "muted" : "primary";
   const inner = drawCardBox(ctx.frame, ctx.rect, title, undefined, tone);
-  if (inner.rows > 0 && inner.columns > 0) {
-    text(ctx.frame, inner.x, inner.y, content, toneStyle(ctx.frame, tone), inner);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+  const style = toneStyle(ctx.frame, tone);
+  const words = content.split(/\s+/);
+  let row = inner.y;
+  let line = "";
+  for (const w of words) {
+    if (!line) {
+      line = w;
+    } else if (line.length + 1 + w.length <= inner.columns) {
+      line += " " + w;
+    } else {
+      if (row < inner.y + inner.rows) drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, line, style, inner);
+      line = w;
+    }
+  }
+  if (line && row < inner.y + inner.rows) {
+    drawInlineMathLine(ctx.frame, inner.x, row, inner.columns, line, style, inner);
   }
 };
 
@@ -420,6 +435,56 @@ const Equation = (ctx: ComponentRenderContext) => {
   }
   if (hasNote && row < inner.y + inner.rows) {
     text(ctx.frame, inner.x, row, String(props.note), ctx.frame.theme.muted, inner);
+  }
+};
+
+const Figure = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const title = typeof props.title === "string" ? props.title : undefined;
+  const tag = typeof props.tag === "string" ? props.tag : undefined;
+  const inner = drawCardBox(ctx.frame, ctx.rect, title, tag);
+  if (inner.rows <= 0 || inner.columns <= 0) return;
+
+  let row = inner.y;
+  if (typeof props.subtitle === "string" && props.subtitle && row < inner.y + inner.rows) {
+    drawInlineMathLine(ctx.frame, inner.x, row++, inner.columns, props.subtitle, ctx.frame.theme.muted, inner);
+  }
+  const hasCap = typeof props.caption === "string" && Boolean(props.caption);
+  const availRows = Math.max(1, inner.y + inner.rows - row - (hasCap ? 1 : 0));
+  const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: Math.min(1400, inner.columns * 12) });
+  if (raster && availRows >= 1) {
+    // Terminal cell aspect ~2:1 (height:width), so cols ≈ aspect * rows * 2.
+    const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
+    const imgRows = Math.min(availRows, desiredRows);
+    const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
+    drawImage(ctx.frame, { x: inner.x, y: row, columns: imgCols, rows: imgRows }, raster.image);
+    row += imgRows;
+  } else if (row < inner.y + inner.rows) {
+    text(ctx.frame, inner.x, row++, "[SVG figure]", ctx.frame.theme.muted, inner);
+  }
+  if (hasCap && row < inner.y + inner.rows) {
+    drawInlineMathLine(ctx.frame, inner.x, row, inner.columns, String(props.caption), ctx.frame.theme.muted, inner);
+  }
+};
+
+const Details = (ctx: ComponentRenderContext) => {
+  const props = ctx.node.props as Record<string, unknown>;
+  const summary = String(props.summary ?? "Details");
+  const open = Boolean(props.open);
+  const marker = open ? "▾ " : "▸ ";
+  if (!open || ctx.rect.rows <= 2) {
+    text(ctx.frame, ctx.rect.x, ctx.rect.y, `${marker}${summary}`, ctx.frame.theme.muted, ctx.rect);
+    return;
+  }
+  const inner = drawCardBox(ctx.frame, ctx.rect, `${marker}${summary}`);
+  if (inner.rows <= 0 || inner.columns <= 0 || ctx.node.children.length === 0) return;
+  const rowsEach = Math.max(1, Math.floor(inner.rows / ctx.node.children.length));
+  let y = inner.y;
+  for (const child of ctx.node.children) {
+    const h = Math.min(rowsEach, inner.y + inner.rows - y);
+    if (h <= 0) break;
+    ctx.renderNode(child, { x: inner.x, y, columns: inner.columns, rows: h });
+    y += h;
   }
 };
 
@@ -811,7 +876,99 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
     });
   };
 
-  if (body) trackingRender(body, bodyRect);
+  const estimateRows = (node: typeof ctx.node, cols: number): number => {
+    const np = (node.props || {}) as Record<string, unknown>;
+    if (typeof np.size === "number" && np.size > 0) return Math.round(np.size);
+    switch (node.type) {
+      case "Header":
+        return 5;
+      case "Callout": {
+        const len = String(np.content ?? "").length;
+        return Math.max(3, Math.min(8, Math.ceil(len / Math.max(20, cols - 6)) + 2));
+      }
+      case "Equation": {
+        const vars = Array.isArray(np.vars) ? np.vars.length : 0;
+        return Math.min(16, 6 + vars + (np.prose ? 1 : 0) + (np.note ? 1 : 0));
+      }
+      case "Figure": {
+        const asp = typeof np.aspect === "number" && np.aspect > 0 ? np.aspect : 2.2;
+        return Math.max(8, Math.min(24, Math.round(cols / (asp * 2.0)) + 4));
+      }
+      case "Details":
+        return np.open ? 12 : 1;
+      case "Table": {
+        const rows = Array.isArray(np.rows) ? np.rows.length : 3;
+        return Math.max(4, Math.min(18, rows + 3));
+      }
+      case "BarChart": {
+        const bars = Array.isArray(np.bars) ? np.bars.length : 4;
+        return Math.max(5, Math.min(14, bars + 4));
+      }
+      case "LineChart":
+        return 12;
+      case "Stat":
+        return 5;
+      case "Markdown": {
+        const txt = String(np.content ?? "");
+        let lines = 0;
+        for (const l of txt.split("\n")) lines += Math.max(1, Math.ceil(l.length / Math.max(24, cols - 2)));
+        return Math.max(2, Math.min(16, lines + 1));
+      }
+      case "Grid": {
+        let mx = 5;
+        for (const ch of node.children) mx = Math.max(mx, estimateRows(ch, Math.max(24, Math.floor(cols / 2))));
+        return Math.min(22, mx);
+      }
+      case "Stack": {
+        let sum = np.title || np.border ? 2 : 0;
+        for (const ch of node.children) sum += estimateRows(ch, cols - 2);
+        return Math.max(3, Math.min(24, sum));
+      }
+      default:
+        return 6;
+    }
+  };
+
+  let scrollLabel = "";
+  if (body) {
+    // Unwrap ChromeHost's single-child `__ww_body` wrapper to inspect the user's root Stack.
+    const rootNode =
+      body.type === "Stack" && body.children.length === 1 && body.children[0]?.type === "Stack"
+        ? body.children[0]
+        : body;
+    const bp = (rootNode.props || {}) as Record<string, unknown>;
+    const isVertStack = rootNode.type === "Stack" && bp.direction !== "horizontal" && rootNode.children.length > 2;
+    const totalEst = isVertStack ? rootNode.children.reduce((n, c) => n + estimateRows(c, bodyRect.columns), 0) : 0;
+    if (isVertStack && totalEst > bodyRect.rows) {
+      const hasPinnedHeader = rootNode.children[0]?.type === "Header";
+      let yCur = bodyRect.y;
+      if (hasPinnedHeader) {
+        const hh = Math.min(5, bodyRect.rows);
+        trackingRender(rootNode.children[0], { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: hh });
+        yCur += hh;
+      }
+      const items = hasPinnedHeader ? rootNode.children.slice(1) : rootNode.children;
+      const maxIdx = Math.max(0, items.length - 1);
+      const rawIdx = Number(ctx.session.getValue("/__wwScrollIdx") ?? 0);
+      const scrollIdx = Math.max(0, Math.min(maxIdx, Number.isFinite(rawIdx) ? Math.floor(rawIdx) : 0));
+      if (Number(ctx.session.getValue("/__wwScrollMax") ?? -1) !== maxIdx) {
+        ctx.session.setValue("/__wwScrollMax", maxIdx);
+      }
+      scrollLabel = ` · [${scrollIdx + 1}/${items.length} j/k scroll]`;
+      const avail = bodyRect.y + bodyRect.rows;
+      for (let i = scrollIdx; i < items.length && yCur < avail; i++) {
+        const ch = items[i];
+        const rem = avail - yCur;
+        const est = estimateRows(ch, bodyRect.columns);
+        if (i > scrollIdx && est > rem && rem < 6) break;
+        const h = Math.min(rem, est);
+        trackingRender(ch, { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: h });
+        yCur += h + 1;
+      }
+    } else {
+      trackingRender(body, bodyRect);
+    }
+  }
 
   // Draw thatched bounding boxes + numbered badges for placed active comments
   if (bridge && bridge.comments.length > 0) {
@@ -842,7 +999,7 @@ const ChromeHost = (ctx: ComponentRenderContext) => {
       {
         id: "__ww_footer",
         title: String(props.title ?? "Waterworks canvas"),
-        status: String(props.status ?? "live"),
+        status: `${String(props.status ?? "live")}${scrollLabel}`,
         commentBadge: String(props.commentBadge ?? "0"),
         commentsOpen: Boolean(ctx.session.getValue("/__wwCommentsOpen")),
         bridge,
@@ -866,6 +1023,8 @@ export const wwTuiComponents: ComponentRegistry = {
   Grid,
   Callout,
   Equation,
+  Figure,
+  Details,
   Stat,
   BarChart,
   LineChart,

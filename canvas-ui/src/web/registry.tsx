@@ -67,23 +67,25 @@ function highlightText(text: string, query?: string): React.ReactNode {
 
 function renderInlineMarkdown(line: string): React.ReactNode {
   const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\\\(.+?\\\)|\$[^$\n]+\$|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
+  // Match math and inline code BEFORE bold/italic so `*` inside LaTeX (e.g. x^*) never breaks math,
+  // and recurse inside bold/italic so **$x$** and **`code`** render properly.
+  const regex = /(`[^`]+`|\\\(.+?\\\)|\$[^$\n]+\$|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
   while ((match = regex.exec(line)) !== null) {
     if (match.index > last) tokens.push(line.slice(last, match.index));
     const tok = match[0];
-    if (tok.startsWith("**")) {
-      tokens.push(<strong key={idx++}>{tok.slice(2, -2)}</strong>);
-    } else if (tok.startsWith("*")) {
-      tokens.push(<em key={idx++}>{tok.slice(1, -1)}</em>);
-    } else if (tok.startsWith("`")) {
+    if (tok.startsWith("`")) {
       tokens.push(<code key={idx++}>{tok.slice(1, -1)}</code>);
     } else if (tok.startsWith("\\(")) {
       tokens.push(<MathHtml key={idx++} latex={tok.slice(2, -2)} />);
     } else if (tok.startsWith("$")) {
       tokens.push(<MathHtml key={idx++} latex={tok.slice(1, -1)} />);
+    } else if (tok.startsWith("**")) {
+      tokens.push(<strong key={idx++}>{renderInlineMarkdown(tok.slice(2, -2))}</strong>);
+    } else if (tok.startsWith("*")) {
+      tokens.push(<em key={idx++}>{renderInlineMarkdown(tok.slice(1, -1))}</em>);
     } else if (tok.startsWith("[")) {
       const sep = tok.indexOf("](");
       const label = tok.slice(1, sep);
@@ -144,6 +146,16 @@ function renderMarkdownBlocks(content: string): React.ReactNode {
   return blocks;
 }
 
+function sanitizeSvg(raw: string): string {
+  const m = /<svg\b[\s\S]*<\/svg>/i.exec(raw);
+  if (!m) return "";
+  return m[0]
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:xlink:)?href\s*=\s*["']\s*(?:javascript:|data:text\/html)[^"']*["']/gi, "");
+}
+
 function TagBadge({ tag, tone }: { tag?: string; tone?: string }) {
   if (!tag) return null;
   const cls = tone === "amber" ? "ww-tag ww-tag-amber" : tone === "muted" ? "ww-tag ww-tag-muted" : "ww-tag";
@@ -158,8 +170,8 @@ export const webRegistry: ComponentRegistry = {
     return (
       <div className="ww-report-header" data-spec-type="Header">
         {kicker ? <div className="ww-kicker">{kicker}</div> : null}
-        <h1 className="ww-display-title">{title}</h1>
-        {subtitle ? <p className="ww-subtitle">{subtitle}</p> : null}
+        <h1 className="ww-display-title">{renderInlineMarkdown(String(title))}</h1>
+        {subtitle ? <p className="ww-subtitle">{renderInlineMarkdown(String(subtitle))}</p> : null}
         {Array.isArray(pills) && pills.length > 0 ? (
           <div className="ww-meta-row">
             {pills.map((pill: { label: string; value: string }, i: number) => (
@@ -250,7 +262,7 @@ export const webRegistry: ComponentRegistry = {
       >
         {title ? (
           <h3 className="ww-card-head">
-            <span>{title}</span>
+            <span>{renderInlineMarkdown(String(title))}</span>
             <TagBadge tag={tag} tone={tagTone} />
           </h3>
         ) : null}
@@ -301,7 +313,7 @@ export const webRegistry: ComponentRegistry = {
 
   Markdown({ element }: P<any>) {
     return (
-      <div className="ww-card ww-markdown" data-spec-type="Markdown">
+      <div className="ww-markdown" data-spec-type="Markdown">
         {renderMarkdownBlocks(String(element.props?.content ?? ""))}
       </div>
     );
@@ -360,7 +372,7 @@ export const webRegistry: ComponentRegistry = {
             <tr>
               {columns.map((col, i) => (
                 <th key={i} className={col.align === "right" ? "num" : undefined}>
-                  {col.label}
+                  {renderInlineMarkdown(String(col.label ?? ""))}
                 </th>
               ))}
             </tr>
@@ -376,7 +388,7 @@ export const webRegistry: ComponentRegistry = {
                 >
                   {row.cells.map((cell, j) => (
                     <td key={j} className={columns[j]?.align === "right" ? "num" : undefined}>
-                      {cell}
+                      {renderInlineMarkdown(String(cell ?? ""))}
                     </td>
                   ))}
                 </tr>
@@ -799,6 +811,34 @@ export const webRegistry: ComponentRegistry = {
           <span className="ww-range">range {formatNumber(min)} – {formatNumber(max)}</span>
         </div>
       </section>
+    );
+  },
+
+  Figure({ element }: P<any>) {
+    const { title, subtitle, svg = "", caption, tag, tagTone } = element.props || {};
+    const safeSvg = sanitizeSvg(String(svg));
+    return (
+      <figure className="ww-card ww-figure" data-spec-type="Figure">
+        {title || tag ? (
+          <div className="ww-card-head">
+            <span>{title ? renderInlineMarkdown(String(title)) : ""}</span>
+            <TagBadge tag={tag} tone={tagTone} />
+          </div>
+        ) : null}
+        {subtitle ? <p className="ww-card-sub">{renderInlineMarkdown(String(subtitle))}</p> : null}
+        <div className="ww-figure-svg" dangerouslySetInnerHTML={{ __html: safeSvg }} />
+        {caption ? <figcaption className="ww-figure-cap">{renderInlineMarkdown(String(caption))}</figcaption> : null}
+      </figure>
+    );
+  },
+
+  Details({ element, children }: P<any>) {
+    const { summary = "Details", open = false } = element.props || {};
+    return (
+      <details className="ww-details" data-spec-type="Details" open={Boolean(open)}>
+        <summary className="ww-details-summary">{renderInlineMarkdown(String(summary))}</summary>
+        <div className="ww-details-body">{children}</div>
+      </details>
     );
   },
 };

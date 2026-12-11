@@ -3,14 +3,14 @@ import test from "node:test";
 import type { Spec } from "@json-render/core";
 import { createTestTui } from "@json-render/tui";
 import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./catalog";
-import { renderMathImage } from "./tui/math";
+import { renderMathImage, renderSvgImage } from "./tui/math";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
-test("catalog registers all 16 standard TUI components plus 7 custom exploration components", () => {
+test("catalog registers all 16 standard TUI components plus 9 custom exploration components", () => {
   const names = Object.keys(componentDefinitions);
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 25);
   for (const required of [
-    "Header", "Grid", "Callout", "Equation",
+    "Header", "Grid", "Callout", "Equation", "Figure", "Details",
     "Stack", "Text", "Markdown", "Listbox", "Table", "Dialog", "Input", "Textarea",
     "CheckboxGroup", "Tabs", "ScrollArea", "Button", "Meter", "Sparkline", "Chart", "Canvas",
     "Stat", "BarChart", "LineChart",
@@ -22,12 +22,16 @@ test("catalog registers all 16 standard TUI components plus 7 custom exploration
   assert.ok(prompt.includes("Grid"));
   assert.ok(prompt.includes("Callout"));
   assert.ok(prompt.includes("Equation"));
+  assert.ok(prompt.includes("Figure"));
+  assert.ok(prompt.includes("Details"));
   assert.ok(prompt.includes("Stat"));
   assert.ok(prompt.includes("BarChart"));
   assert.ok(prompt.includes("LineChart"));
   assert.ok(prompt.includes("canvasAction"));
   const raster = renderMathImage("S(w) = \\lambda \\cdot \\frac{M_w}{L} - Q_w^2", { maxWidthPx: 400 });
   assert.ok(raster && raster.image.width > 0 && raster.image.height > 0 && raster.widthEx > 0, "MathJax + resvg renders equation to RGBA image");
+  const svgRaster = renderSvgImage('<svg viewBox="0 0 240 80" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="232" height="72" rx="6" fill="#f0fdfa" stroke="#0f766e"/><text x="120" y="44" text-anchor="middle" font-size="14" fill="#18181b">Delphi</text></svg>', { maxWidthPx: 480 });
+  assert.ok(svgRaster && svgRaster.image.width > 0 && svgRaster.image.height > 0 && svgRaster.aspect > 2.5, "resvg rasterizes SVG figure with text to RGBA image");
 });
 
 test("panelsToSpec converts all 5 legacy panel kinds into a valid Spec", () => {

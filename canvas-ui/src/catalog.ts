@@ -152,6 +152,36 @@ const customComponentDefinitions = {
       series: [{ name: "candidate", points: [[0, 10], [1, 24], [2, 31]] }],
     },
   },
+  Figure: {
+    props: z.object({
+      title: z.string().optional(),
+      subtitle: z.string().optional(),
+      svg: z.string(),
+      caption: z.string().optional(),
+      tag: z.string().optional(),
+      tagTone: TagToneSchema.optional(),
+      aspect: z.number().optional(),
+      size: z.number().optional(),
+    }),
+    slots: [],
+    events: [],
+    description: "Display a self-contained SVG diagram or data chart (sanitized inline SVG on web, Kitty-graphics raster via resvg in TUI).",
+    example: {
+      title: "Architecture",
+      svg: "<svg viewBox=\"0 0 200 60\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"4\" y=\"4\" width=\"192\" height=\"52\" rx=\"6\" fill=\"#f0fdfa\" stroke=\"#0f766e\"/></svg>",
+    },
+  },
+  Details: {
+    props: z.object({
+      summary: z.string(),
+      open: z.boolean().optional(),
+      size: z.number().optional(),
+    }),
+    slots: ["default"],
+    events: [],
+    description: "Collapsible disclosure section (native <details> on web, compact toggleable container in TUI).",
+    example: { summary: "Show full data table", open: false },
+  },
 } satisfies Record<string, ComponentDefinition>;
 
 export const componentDefinitions = {
