@@ -426,7 +426,8 @@ async function main() {
         queue.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 2000 }); });
       } else if (el.type === "Plot") {
         const px = typeof p.width === "number" && p.width < 700 ? 1300 : 2000;
-        queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps), { maxWidthPx: px }); });
+        const hasLeg = Array.isArray(p.series) && p.series.length > 1;
+        queue.push(() => { renderSvgImage(renderPlotSvg(p as unknown as PlotProps, { omitLegend: hasLeg }), { maxWidthPx: px }); });
       } else if (el.type === "FlowGraph") {
         const he = p.hyperedge as { w_e?: number; l1?: number; l2?: number } | undefined;
         queue.push(() => {

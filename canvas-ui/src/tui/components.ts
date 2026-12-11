@@ -26,7 +26,7 @@ import {
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
 import { buildHyperedgeGadget, renderFlowGraphSvg, solveExactMinCut, type FlowGraphProps } from "../flow";
-import { renderPlotSvg, type PlotProps } from "../plot";
+import { computePlotLayout, renderPlotSvg, seriesColor, type PlotProps } from "../plot";
 import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, renderMathImage, renderSvgImage } from "./math";
 
 export const wwTuiTheme: Theme = {
@@ -716,26 +716,350 @@ const Details = (ctx: ComponentRenderContext) => {
   }
 };
 
+interface PlotHoverHit {
+  seriesIdx: number;
+  pointIdx: number;
+  px: number;
+  py: number;
+  xLabel: string;
+  yLabel: string;
+  tooltip: string;
+  seriesName: string;
+  color: `#${string}`;
+}
+interface PlotTuiState {
+  hover: PlotHoverHit | null;
+}
+interface PlotTuiProps extends RootProps {
+  plotProps: PlotProps;
+  stateKey: string;
+  session: ComponentRenderContext["session"];
+}
+interface PlotTuiParts {
+  readonly Root: RootFunction<PlotTuiState, Empty, PlotTuiProps>;
+  readonly Body: PartFunction<PlotTuiState, Empty, PlotTuiProps>;
+}
+
+const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTuiParts>({
+  name: "ww-plot",
+  state: () => ({ hover: null }),
+  api: () => ({}),
+  slots: (slot, Root) => {
+    const getHidden = (props: PlotTuiProps): Set<string> => {
+      const saved = props.session.getValue(props.stateKey);
+      return Array.isArray(saved) ? new Set(saved.map(String)) : new Set();
+    };
+
+    const resolveColorHex = (col: string): `#${string}` => {
+      if (col.startsWith("#")) return col as `#${string}`;
+      const map: Record<string, `#${string}`> = {
+        "var(--teal)": "#2dd4bf",
+        "var(--green)": "#2dd4bf",
+        "var(--blue)": "#60a5fa",
+        "var(--accent)": "#60a5fa",
+        "var(--amber)": "#fbbf24",
+        "var(--red)": "#f87171",
+        "var(--violet)": "#a78bfa",
+        "var(--purple)": "#c4b5fd",
+        "var(--muted)": "#94a3b8",
+      };
+      return map[col] || "#2dd4bf";
+    };
+
+    const computeLegendPills = (props: PlotProps, hidden: Set<string>, x0: number, y0: number, maxW: number) => {
+      const pills: Array<{ id: string; label: string; color: `#${string}`; x: number; y: number; w: number; isReset?: boolean }> = [];
+      let cx = x0;
+      let cy = y0;
+      props.series.forEach((s, si) => {
+        const isHid = hidden.has(s.id);
+        const label = `${isHid ? "○" : "●"} ${s.name}`;
+        const w = label.length + 2;
+        if (cx > x0 && cx + w > x0 + maxW && cy === y0) {
+          cx = x0;
+          cy += 1;
+        }
+        pills.push({ id: s.id, label, color: resolveColorHex(seriesColor(s, si, true)), x: cx, y: cy, w });
+        cx += w + 1;
+      });
+      if (hidden.size > 0) {
+        const label = "Reset";
+        const w = label.length + 2;
+        if (cx + w > x0 + maxW && cy === y0) {
+          cx = x0;
+          cy += 1;
+        }
+        pills.push({ id: "__reset", label, color: "#94a3b8", x: cx, y: cy, w, isReset: true });
+      }
+      const rowsUsed = pills.length > 0 ? pills[pills.length - 1].y - y0 + 1 : 0;
+      return { pills, rowsUsed };
+    };
+
+    const computeGeometry = (rect: Rect, props: PlotProps, hidden: Set<string>) => {
+      const inner = inset(rect, [1, 2]);
+      let row = inner.y;
+      if (typeof props.subtitle === "string" && props.subtitle && row < inner.y + inner.rows) {
+        row += 1;
+      }
+      const hasLegend = props.series.length > 1;
+      const legend = hasLegend
+        ? computeLegendPills(props, hidden, inner.x, row, inner.columns)
+        : { pills: [], rowsUsed: 0 };
+      const legendY = row;
+      row += legend.rowsUsed;
+      const availRows = Math.max(1, inner.y + inner.rows - row - 1);
+      const lay = computePlotLayout(props);
+      const svgH = hasLegend ? lay.H : lay.H + 28;
+      const aspect = lay.W / Math.max(1, svgH);
+      const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, aspect * 2.0)));
+      const imgRows = Math.min(availRows, desiredRows);
+      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(aspect * imgRows * 2.0)));
+      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+      const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
+      const iRect: Rect = { x: xOff, y: yOff, columns: imgCols, rows: imgRows };
+      const footerY = Math.min(inner.y + inner.rows - 1, row + availRows);
+      return { inner, lay, svgH, hasLegend, legend, legendY, iRect, footerY };
+    };
+
+    const draw = (part: Part<PlotTuiState, Empty, PlotTuiProps>) => {
+      const { frame, rect, props, state } = part;
+      const pp = props.plotProps;
+      const hidden = getHidden(props);
+      const inner = drawCardBox(frame, rect, pp.title, pp.tag);
+      if (inner.rows <= 0 || inner.columns <= 0) return;
+
+      let row = inner.y;
+      if (typeof pp.subtitle === "string" && pp.subtitle && row < inner.y + inner.rows) {
+        drawInlineMathLine(frame, inner.x, row++, inner.columns, pp.subtitle, frame.theme.muted, inner);
+      }
+
+      const geo = computeGeometry(rect, pp, hidden);
+
+      // Interactive legend pills (click to show/hide series)
+      if (geo.hasLegend) {
+        for (const pill of geo.legend.pills) {
+          if (pill.y >= inner.y + inner.rows) break;
+          const isHid = !pill.isReset && hidden.has(pill.id);
+          const pillText = `[${pill.label}]`;
+          const style: StyleInput = pill.isReset
+            ? { fg: "#fbbf24", bg: "#1e293b", bold: true }
+            : isHid
+              ? { fg: "#475569", dim: true }
+              : { fg: pill.color, bold: true };
+          text(frame, pill.x, pill.y, pillText, style, inner);
+        }
+      }
+
+      // Render cached Kitty PNG of plot (no SVG re-rasterization on mouse hover!)
+      const targetPx = inner.columns >= 80 ? 2000 : 1300;
+      const svg = renderPlotSvg(pp, { hidden, omitLegend: geo.hasLegend });
+      const raster = renderSvgImage(svg, { maxWidthPx: targetPx });
+      if (raster && geo.iRect.rows >= 1) {
+        drawCachedImage(frame, geo.iRect, raster.image, raster.png);
+      }
+
+      // Zero-latency hover crosshair (dashed X/Y target lines + reticle + axis pills + tooltip)
+      const hov = state.hover;
+      if (hov && geo.iRect.rows >= 2 && geo.iRect.columns >= 8) {
+        const { lay, svgH, iRect } = geo;
+        const mapX = (sxVal: number) => iRect.x + Math.max(0, Math.min(iRect.columns - 1, Math.round((sxVal / lay.W) * (iRect.columns - 1))));
+        const mapY = (syVal: number) => iRect.y + Math.max(0, Math.min(iRect.rows - 1, Math.round((syVal / svgH) * (iRect.rows - 1))));
+        const tx = mapX(hov.px);
+        const ty = mapY(hov.py);
+        const leftX = mapX(lay.L);
+        const botY = mapY(lay.B);
+        const guideStyle: StyleInput = { fg: "#fbbf24", bg: "#0f172a" };
+
+        // Horizontal dashed line out to the Y-axis (alternating cells so chart peeks between dashes)
+        for (let cx = leftX; cx < tx; cx++) {
+          if ((cx - leftX) % 2 === 0) {
+            text(frame, cx, ty, "┄", guideStyle, iRect);
+          }
+        }
+        // Vertical dashed line down to the X-axis
+        for (let cy = ty + 1; cy <= botY; cy++) {
+          text(frame, tx, cy, "┆", guideStyle, iRect);
+        }
+        // Target reticle right on the hovered point
+        text(frame, tx, ty, "◎", { fg: "#fbbf24", bg: "#0f172a", bold: true }, iRect);
+
+        // Compact Y-axis & X-axis readout ticks at the axis intersections
+        const yBadge = ` ${hov.yLabel} `;
+        const yBx = Math.max(inner.x, leftX - yBadge.length);
+        text(frame, yBx, ty, yBadge, { fg: "#0f172a", bg: "#fbbf24", bold: true }, inner);
+
+        const xBadge = ` ${hov.xLabel} `;
+        const xBx = Math.max(inner.x, Math.min(inner.x + inner.columns - xBadge.length, tx - Math.floor(xBadge.length / 2)));
+        const xBy = Math.min(inner.y + inner.rows - 1, botY);
+        text(frame, xBx, xBy, xBadge, { fg: "#0f172a", bg: "#fbbf24", bold: true }, inner);
+
+        // Compact multi-line floating tooltip card near target (flipped left/above to stay inside chart)
+        const rawTipLines = hov.tooltip.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+        const cardLines = [`● ${hov.seriesName}`, ...rawTipLines.slice(0, 4)];
+        const tipW = Math.min(Math.max(20, inner.columns - 6), Math.max(...cardLines.map((l) => l.length)) + 3);
+        const tipH = cardLines.length;
+        const tipX = tx + 3 + tipW <= iRect.x + iRect.columns
+          ? tx + 3
+          : Math.max(iRect.x, tx - tipW - 2);
+        const tipY = ty - tipH >= iRect.y
+          ? ty - tipH
+          : Math.min(iRect.y + iRect.rows - tipH, ty + 1);
+        cardLines.forEach((ln, li) => {
+          const yRow = tipY + li;
+          if (yRow < inner.y || yRow >= inner.y + inner.rows) return;
+          const body = ln.length > tipW - 3 ? `${ln.slice(0, tipW - 4)}…` : ln;
+          const padded = ` ${body}`.padEnd(tipW - 1, " ");
+          text(frame, tipX, yRow, "┃", { fg: hov.color, bg: "#0f172a", bold: true }, inner);
+          text(
+            frame,
+            tipX + 1,
+            yRow,
+            padded,
+            li === 0 ? { fg: hov.color, bg: "#0f172a", bold: true } : { fg: "#e2e8f0", bg: "#0f172a" },
+            inner,
+          );
+        });
+      }
+
+      // Bottom row: full single-line hover readout while hovering, otherwise caption (or hint)
+      if (geo.footerY < inner.y + inner.rows) {
+        if (hov) {
+          const flatTip = hov.tooltip.replace(/\s*\n+\s*/g, " · ");
+          const line = `◎ ${hov.seriesName} · ${flatTip}`;
+          text(frame, inner.x, geo.footerY, line.slice(0, inner.columns), { fg: "#fbbf24", bold: true }, inner);
+        } else if (typeof pp.caption === "string" && pp.caption) {
+          drawInlineMathLine(frame, inner.x, geo.footerY, inner.columns, pp.caption, frame.theme.muted, inner);
+        } else if (geo.hasLegend) {
+          text(frame, inner.x, geo.footerY, "Hover chart for crosshair readout · Click legend items to toggle series", frame.theme.muted, inner);
+        }
+      }
+    };
+
+    const mouse = (key: Key, part: Part<PlotTuiState, Empty, PlotTuiProps>) => {
+      const m = key.mouse;
+      if (!m) return false;
+      const { props, rect, state } = part;
+      const pp = props.plotProps;
+      const hidden = getHidden(props);
+      const geo = computeGeometry(rect, pp, hidden);
+
+      // Legend pill click -> toggle series visibility
+      if (m.action === "press" && m.button === "left" && geo.hasLegend) {
+        for (const pill of geo.legend.pills) {
+          if (m.y === pill.y && m.x >= pill.x && m.x < pill.x + pill.w) {
+            if (pill.isReset) {
+              props.session.setValue(props.stateKey, []);
+            } else {
+              const next = new Set(hidden);
+              if (next.has(pill.id)) next.delete(pill.id);
+              else if (next.size + 1 < pp.series.length) next.add(pill.id); // keep at least 1 visible
+              props.session.setValue(props.stateKey, [...next]);
+            }
+            state.hover = null;
+            part.frame.redraw();
+            return true;
+          }
+        }
+      }
+
+      // Mouse move over chart image -> snap to nearest visible data point (60fps, zero SVG reraster)
+      if (m.action === "move" || (m.action === "press" && m.button === "left")) {
+        const { iRect, lay, svgH } = geo;
+        const inPlot =
+          m.x >= iRect.x &&
+          m.x < iRect.x + iRect.columns &&
+          m.y >= iRect.y &&
+          m.y < iRect.y + iRect.rows;
+        if (!inPlot) {
+          if (state.hover) {
+            state.hover = null;
+            part.frame.redraw();
+          }
+          return false;
+        }
+        const svgX = ((m.x - iRect.x + 0.5) / Math.max(1, iRect.columns)) * lay.W;
+        const svgY = ((m.y - iRect.y + 0.5) / Math.max(1, iRect.rows)) * svgH;
+
+        const nBars = Math.max(1, lay.barSeriesIds.length);
+        const catStep = lay.categories.length > 0 ? (lay.R - lay.L) / lay.categories.length : 60;
+        const barW = Math.min(44, (catStep * 0.68) / nBars);
+
+        let best: PlotHoverHit | null = null;
+        let bestDist = 75;
+        pp.series.forEach((s, si) => {
+          if (hidden.has(s.id)) return;
+          const kind = s.kind ?? "line+points";
+          const ax = s.axis ?? "left";
+          const col = resolveColorHex(seriesColor(s, si, true));
+          const bi = kind === "bar" ? lay.barSeriesIds.indexOf(s.id) : 0;
+          const barOff = kind === "bar" ? (bi - (nBars - 1) / 2) * (barW + 3) : 0;
+
+          s.points.forEach((p, pi) => {
+            const px = lay.sx(p.x) + barOff;
+            const py = lay.sy(p.y, ax);
+            const d = kind === "bar"
+              ? Math.abs(svgX - px) * 1.15 + Math.abs(svgY - py) * 0.25
+              : Math.hypot(svgX - px, svgY - py);
+            if (d < bestDist) {
+              bestDist = d;
+              const xStr = typeof p.x === "string"
+                ? p.x
+                : `${formatNumber(p.x)}${pp.xSuffix ?? ""}`;
+              const ySuf = ax === "right" ? (pp.yRightSuffix ?? "") : (pp.ySuffix ?? "");
+              const yStr = `${formatNumber(p.y)}${ySuf}`;
+              best = {
+                seriesIdx: si,
+                pointIdx: pi,
+                px,
+                py,
+                xLabel: xStr,
+                yLabel: yStr,
+                tooltip: p.tooltip || `${xStr}: ${yStr}`,
+                seriesName: s.name,
+                color: col,
+              };
+            }
+          });
+        });
+
+        const prev = state.hover;
+        const nextHit = best as PlotHoverHit | null;
+        const changed =
+          (prev === null) !== (nextHit === null) ||
+          (prev !== null && nextHit !== null && (prev.seriesIdx !== nextHit.seriesIdx || prev.pointIdx !== nextHit.pointIdx));
+        if (changed) {
+          state.hover = nextHit;
+          part.frame.redraw();
+        }
+        return m.action === "press" ? nextHit !== null : false;
+      }
+      return false;
+    };
+
+    const Body = slot("body", { focusable: true, mouse, draw });
+    return { Root, Body };
+  },
+});
+
 const Plot = (ctx: ComponentRenderContext) => {
   const props = ctx.node.props as unknown as PlotProps;
-  const svg = renderPlotSvg(props);
   const raw = ctx.node.props as Record<string, unknown>;
-  Figure({
-    ...ctx,
-    node: {
-      ...ctx.node,
-      props: {
-        title: props.title,
-        subtitle: props.subtitle,
-        tag: props.tag,
-        maxWidthPct: raw.maxWidthPct,
-        tagTone: props.tagTone,
-        caption: props.caption,
-        svg,
-        aspect: 920 / 358,
-      },
+  const pct = typeof raw.maxWidthPct === "number" ? Math.max(15, Math.min(100, raw.maxWidthPct)) : 100;
+  const cardRect = pct < 100
+    ? (() => {
+        const w = Math.max(36, Math.floor((ctx.rect.columns * pct) / 100));
+        return { x: ctx.rect.x + Math.floor((ctx.rect.columns - w) / 2), y: ctx.rect.y, columns: w, rows: ctx.rect.rows };
+      })()
+    : ctx.rect;
+  plotPrimitive.Root(
+    ctx.frame,
+    {
+      id: `plot:${ctx.node.key}`,
+      plotProps: props,
+      stateKey: `/__wwPlotHid_${ctx.node.key}`,
+      session: ctx.session,
     },
-  });
+    (root) => plotPrimitive.Body(root, cardRect),
+  );
 };
 
 interface SliderProps extends RootProps {
@@ -1402,8 +1726,11 @@ function estimateNodeRows(
       const asp = svgAspect(np.svg, np.aspect ?? fallbackAsp);
       const imgRows = Math.max(3, Math.min(44, Math.round(effInnerCols / (asp * 2.0))));
       const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, effInnerCols).length : 0;
-      const capRows = typeof np.caption === "string" && np.caption ? wrapInlineMathLine(np.caption, effInnerCols).length : 0;
-      return 2 + subRows + imgRows + capRows;
+      const legendRows = node.type === "Plot" && Array.isArray(np.series) && np.series.length > 1 ? 1 : 0;
+      const capRows = (typeof np.caption === "string" && np.caption)
+        ? wrapInlineMathLine(np.caption, effInnerCols).length
+        : (node.type === "Plot" ? 1 : 0);
+      return 2 + subRows + legendRows + imgRows + capRows;
     }
     case "Tabs": {
       const ch = node.children[0];

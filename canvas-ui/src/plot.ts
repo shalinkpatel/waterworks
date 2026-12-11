@@ -307,11 +307,17 @@ function esc(s: string): string {
 }
 
 /** Pure SVG string renderer for TUI Kitty-graphics rasterization (transparent background). */
-export function renderPlotSvg(props: PlotProps): string {
+export function renderPlotSvg(
+  props: PlotProps,
+  opts?: { hidden?: ReadonlySet<string>; omitLegend?: boolean },
+): string {
+  const hidden = opts?.hidden;
+  const omitLegend = Boolean(opts?.omitLegend);
   const lay = computePlotLayout(props);
   const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
+  const svgH = omitLegend ? H : H + 28;
   const out: string[] = [];
-  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H + 28}" font-family="DejaVu Sans, sans-serif">`);
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${svgH}" font-family="DejaVu Sans, sans-serif">`);
 
   // Optional shaded quadrant
   if (props.quadrant) {
@@ -356,6 +362,7 @@ export function renderPlotSvg(props: PlotProps): string {
   // Precompute collision-free inline point labels for TUI SVG (matching Web!)
   const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
   for (const s of props.series) {
+    if (hidden?.has(s.id)) continue;
     const kind = s.kind ?? "line+points";
     if (kind === "bar" || kind === "line") continue;
     const ax = s.axis ?? "left";
@@ -374,6 +381,7 @@ export function renderPlotSvg(props: PlotProps): string {
   const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
 
   props.series.forEach((s, si) => {
+    if (hidden?.has(s.id)) return;
     const col = seriesColor(s, si, true);
     const kind = s.kind ?? "line+points";
     const ax = s.axis ?? "left";
@@ -424,20 +432,23 @@ export function renderPlotSvg(props: PlotProps): string {
     out.push(`<text x="${W - 14}" y="${((T + B) / 2).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--amber)" transform="rotate(90 ${W - 14} ${((T + B) / 2).toFixed(1)})">${esc(props.yRightLabel)}</text>`);
   }
 
-  // Wrapped legend strip for TUI (never clips right edge)
-  let lx = L;
-  let ly = H + 8;
-  props.series.forEach((s, si) => {
-    const col = seriesColor(s, si, true);
-    const itemW = 24 + s.name.length * 6.8;
-    if (lx > L && lx + itemW > R) {
-      lx = L;
-      ly += 16;
-    }
-    out.push(`<rect x="${lx}" y="${ly}" width="10" height="10" rx="2" fill="${col}"/>`);
-    out.push(`<text x="${lx + 14}" y="${ly + 9}" font-size="11" fill="var(--svg-sub)">${esc(s.name)}</text>`);
-    lx += itemW;
-  });
+  // Wrapped legend strip for TUI (skipped when interactive TUI legend pills are rendered)
+  if (!omitLegend) {
+    let lx = L;
+    let ly = H + 8;
+    props.series.forEach((s, si) => {
+      if (hidden?.has(s.id)) return;
+      const col = seriesColor(s, si, true);
+      const itemW = 24 + s.name.length * 6.8;
+      if (lx > L && lx + itemW > R) {
+        lx = L;
+        ly += 16;
+      }
+      out.push(`<rect x="${lx}" y="${ly}" width="10" height="10" rx="2" fill="${col}"/>`);
+      out.push(`<text x="${lx + 14}" y="${ly + 9}" font-size="11" fill="var(--svg-sub)">${esc(s.name)}</text>`);
+      lx += itemW;
+    });
+  }
 
   out.push("</svg>");
   return out.join("");
