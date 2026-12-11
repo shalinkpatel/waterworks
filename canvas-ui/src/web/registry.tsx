@@ -13,7 +13,7 @@ import {
 } from "@json-render/react";
 import { computeLinePaths, formatNumber } from "../catalog";
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut, type FlowGraphProps } from "../flow";
-import { computePlotLayout, seriesColor, type PlotProps } from "../plot";
+import { computePlotLayout, placePlotLabels, seriesColor, type PlotProps } from "../plot";
 
 // Real MathJax v3 SVG typesetting (self-contained TeX vector glyphs, zero external fonts/CDN).
 const mjAdaptor = liteAdaptor();
@@ -903,6 +903,21 @@ export const webRegistry: ComponentRegistry = {
     const barW = Math.min(44, (catStep * 0.68) / nBars);
     const zeroY = Math.min(B, Math.max(T, sy(0, "left")));
 
+    // Precompute collision-free positions for all visible inline point labels
+    const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
+    for (const s of allSeries) {
+      if (hidden.has(s.id)) continue;
+      const kind = s.kind ?? "line+points";
+      if (kind === "bar" || kind === "line") continue;
+      const ax = s.axis ?? "left";
+      s.points.forEach((p, pi) => {
+        if (p.label) labelItems.push({ key: `${s.id}:${pi}`, cx: sx(p.x), cy: sy(p.y, ax), text: p.label });
+      });
+    }
+    const placedIdx = placePlotLabels(labelItems, { L, R, T, B });
+    const placedLabels = new Map<string, { x: number; y: number; anchor: "start" | "end"; text: string }>();
+    placedIdx.forEach((pl, i) => placedLabels.set(labelItems[i].key, pl));
+
     return (
       <section className="ww-card ww-plot" data-spec-type="Plot">
         {props.title || props.tag ? (
@@ -1047,9 +1062,12 @@ export const webRegistry: ComponentRegistry = {
                       >
                         <circle cx={cx} cy={cy} r={rad + 5} fill="transparent" />
                         <circle cx={cx} cy={cy} r={rad} fill={col} stroke="var(--dot-ring)" strokeWidth={1.5} />
-                        {p.label ? (
-                          <text x={cx + 7} y={cy - 7} fontSize={11} fontWeight={600} fill="var(--svg-sub)">{p.label}</text>
-                        ) : null}
+                        {(() => {
+                          const pl = placedLabels.get(`${s.id}:${pi}`);
+                          return pl ? (
+                            <text x={pl.x} y={pl.y} textAnchor={pl.anchor} fontSize={11} fontWeight={600} fill="var(--svg-sub)">{pl.text}</text>
+                          ) : null;
+                        })()}
                       </g>
                     );
                   }) : null}

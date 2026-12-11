@@ -258,6 +258,50 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
   return { W, H, L, R, T, B, hasRight, categories, xScale, tx, sx, sy, xTicks, yTicks, yRightTicks, barSeriesIds };
 }
 
+export interface PlacedLabel {
+  x: number;
+  y: number;
+  anchor: "start" | "end";
+  text: string;
+}
+
+/** Greedy collision-free label placement for scatter/line points (keeps labels inside plot bounds). */
+export function placePlotLabels(
+  items: ReadonlyArray<{ cx: number; cy: number; text: string }>,
+  bounds: { L: number; R: number; T: number; B: number },
+): Map<number, PlacedLabel> {
+  const placed: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+  const out = new Map<number, PlacedLabel>();
+  const LH = 14;
+  items.forEach((it, idx) => {
+    const lw = Math.max(28, it.text.length * 6.5);
+    const cands: Array<{ x: number; y: number; anchor: "start" | "end" }> = [
+      { x: it.cx + 8, y: it.cy - 6,  anchor: "start" },
+      { x: it.cx + 8, y: it.cy + 14, anchor: "start" },
+      { x: it.cx - 8, y: it.cy - 6,  anchor: "end" },
+      { x: it.cx - 8, y: it.cy + 14, anchor: "end" },
+      { x: it.cx + 8, y: it.cy - 20, anchor: "start" },
+      { x: it.cx - 8, y: it.cy - 20, anchor: "end" },
+      { x: it.cx + 8, y: it.cy + 28, anchor: "start" },
+      { x: it.cx - 8, y: it.cy + 28, anchor: "end" },
+    ];
+    for (const c of cands) {
+      const x0 = c.anchor === "start" ? c.x : c.x - lw;
+      const x1 = c.anchor === "start" ? c.x + lw : c.x;
+      const y0 = c.y - LH + 2;
+      const y1 = c.y + 3;
+      if (x0 < bounds.L + 2 || x1 > bounds.R - 2 || y0 < bounds.T + 2 || y1 > bounds.B - 2) continue;
+      const hits = placed.some((b) => !(x1 + 3 < b.x0 || x0 - 3 > b.x1 || y1 + 2 < b.y0 || y0 - 2 > b.y1));
+      if (!hits) {
+        placed.push({ x0, x1, y0, y1 });
+        out.set(idx, { ...c, text: it.text });
+        return;
+      }
+    }
+  });
+  return out;
+}
+
 function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
