@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
+import { getTuiPalette } from "./theme";
 
 const requireEngine = createRequire(import.meta.url);
 
@@ -113,7 +114,7 @@ export function renderMathImage(
   const trimmed = latex.trim();
   if (!trimmed) return null;
   const display = opts.display ?? true;
-  const color = opts.color ?? "#0f766e";
+  const color = opts.color ?? getTuiPalette().mathColor;
   const maxWidthPx = Math.max(160, Math.min(3200, Math.round(opts.maxWidthPx ?? 1600)));
   const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
   if (imageCache.has(key)) {
@@ -179,74 +180,6 @@ const MAX_SVG_CACHE_BYTES = 128 * 1024 * 1024;
 const MAX_SVG_HEIGHT_PX = 3600;
 let svgCacheBytes = 0;
 
-const TUI_SVG_VARS: Record<string, string> = {
-  "--bg": "none",
-  "--surface": "none",
-  "--surface-2": "none",
-  "--card": "none",
-  "--viz-bg": "none",
-  "--border": "#334155",
-  "--code-bd": "#334155",
-  "--ink": "#e6edf3",
-  "--text": "#e6edf3",
-  "--muted": "#9aa7b8",
-  "--accent": "#60a5fa",
-  "--accent-soft": "#172554",
-  "--accent-bd": "#1e3a8a",
-  "--green": "#2dd4bf",
-  "--green-soft": "#0f292a",
-  "--green-bd": "#115e59",
-  "--green-ink": "#99f6e4",
-  "--red": "#f87171",
-  "--red-soft": "#3b1219",
-  "--amber": "#fbbf24",
-  "--amber-soft": "#2e2008",
-  "--amber-bg": "#2e2008",
-  "--amber-bd": "#78350f",
-  "--amber-ink": "#fde68a",
-  "--purple": "#c4b5fd",
-  "--purple-soft": "#231645",
-  "--purple-bd": "#4c1d95",
-  "--purple-ink": "#ddd6fe",
-  "--svg-panel": "none",
-  "--svg-card": "none",
-  "--svg-border": "#3b475c",
-  "--svg-grid": "#273042",
-  "--svg-axis": "#64748b",
-  "--svg-ink": "#f1f5f9",
-  "--svg-sub": "#cbd5e1",
-  "--svg-muted": "#94a3b8",
-  "--svg-faint": "#64748b",
-  "--svg-badge": "#1f2633",
-  "--svg-zero": "#475569",
-  "--blue": "#60a5fa",
-  "--blue-bg": "#172554",
-  "--blue-fill": "#1e3a8a",
-  "--blue-ink": "#bfdbfe",
-  "--blue-bd": "#2563eb",
-  "--violet": "#a78bfa",
-  "--violet-bg": "#261649",
-  "--violet-fill": "#3b1d70",
-  "--violet-ink": "#ddd6fe",
-  "--violet-bd": "#7c3aed",
-  "--teal": "#2dd4bf",
-  "--teal-bg": "#0f292a",
-  "--teal-fill": "#134e4a",
-  "--teal-ink": "#99f6e4",
-  "--teal-bd": "#0d9488",
-  "--danger": "#f87171",
-  "--danger-bg": "#3b1219",
-  "--danger-bd": "#b91c1c",
-  "--good": "#2dd4bf",
-  "--warn": "#fbbf24",
-  "--bad": "#f87171",
-  "--solo-bg": "#262e3d",
-  "--solo-bd": "#475569",
-  "--dot-ring": "#0f1115",
-  "--pill-node-A": "#1d4ed8",
-  "--pill-node-T": "#0f766e",
-};
-
 /**
  * Rasterizes an arbitrary self-contained SVG string into a transparent-background Kitty-graphics `tui` Image via resvg.
  */
@@ -256,11 +189,12 @@ export function renderSvgImage(
 ): SvgRaster | null {
   const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
   if (!m) return null;
+  const pal = getTuiPalette();
   const maxWidthPx = Math.max(320, Math.min(3600, Math.round(opts.maxWidthPx ?? 2400)));
   let svg = m[0]
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/var\((--[a-z0-9-]+)(?:,\s*([^)]+))?\)/gi, (_, name: string, fb?: string) => TUI_SVG_VARS[name] ?? fb ?? "#94a3b8")
+    .replace(/var\((--[a-z0-9-]+)(?:,\s*([^)]+))?\)/gi, (_, name: string, fb?: string) => pal.svgVars[name] ?? fb ?? pal.mutedFg)
     .replace(/class="mono"/g, 'font-family="DejaVu Sans Mono, monospace"');
   if (!/xmlns=/.test(svg.slice(0, 200))) {
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');

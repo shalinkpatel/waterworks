@@ -7,6 +7,7 @@ import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./cat
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
 import { computePlotLayout, renderPlotSvg } from "./plot";
 import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
+import { getTuiPalette, parseOsc11Luminance, setTuiThemeMode } from "./tui/theme";
 import { latexToUnicode } from "./tui/text";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
@@ -474,4 +475,25 @@ test("flow.ts min-cut solver, plot.ts edge cases, Slider fractional step, and Ki
   const beforeResend = realFrame.graphicsOut.length;
   drawCachedImage(realFrame, rect, imgs[0], dummyPng);
   assert.ok(realFrame.graphicsOut.slice(beforeResend).some((s) => s.includes("a=t,f=100,")), "Evicted image must re-transmit on scroll-back");
+});
+
+test("TUI theme auto-detection (OSC 11) and light/dark palettes switch math, footer, modal, and SVG vars", () => {
+  const lightLum = parseOsc11Luminance("\x1b]11;rgb:fafa/f9f9/f6f6\x07");
+  const darkLum = parseOsc11Luminance("\x1b]11;rgb:0f0f/1111/1515\x07");
+  assert.ok(lightLum !== null && lightLum > 0.9, `expected light luminance > 0.9, got ${lightLum}`);
+  assert.ok(darkLum !== null && darkLum < 0.1, `expected dark luminance < 0.1, got ${darkLum}`);
+
+  setTuiThemeMode("light");
+  const light = getTuiPalette();
+  assert.equal(light.mathColor, "#0f766e");
+  assert.equal(light.bar.bg, "#f3f1ec");
+  assert.equal(light.modal.bg, "#ffffff");
+  assert.equal(light.svgVars["--ink"], "#18181b");
+  assert.equal(light.svgVars["--green-soft"], "#f0fdfa");
+
+  const svgSrc = '<svg viewBox="0 0 120 40" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="116" height="36" fill="var(--green-soft)" stroke="var(--green-bd)"/><text x="60" y="24" text-anchor="middle" fill="var(--ink)">Hi</text></svg>';
+  const lightSvg = renderSvgImage(svgSrc, { maxWidthPx: 320 });
+  setTuiThemeMode("dark");
+  const darkSvg = renderSvgImage(svgSrc, { maxWidthPx: 320 });
+  assert.ok(lightSvg && darkSvg && lightSvg.image.id !== darkSvg.image.id, "light and dark SVG rasters must be cached separately");
 });

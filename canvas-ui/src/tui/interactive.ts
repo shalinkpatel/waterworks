@@ -15,6 +15,7 @@ import { formatNumber } from "../catalog";
 import { buildHyperedgeGadget, renderFlowGraphSvg, solveExactMinCut, type FlowGraphProps } from "../flow";
 import { computePlotLayout, renderPlotSvg, seriesColor, type ComputedPlot, type PlotProps } from "../plot";
 import { drawCachedImage, renderSvgImage, type SvgRaster } from "./math";
+import { getTuiPalette } from "./theme";
 import {
   centeredRect,
   drawCardBox,
@@ -194,7 +195,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
           cx = x0;
           cy += 1;
         }
-        pills.push({ id: "__reset", label, color: "#94a3b8", x: cx, y: cy, w, isReset: true });
+        pills.push({ id: "__reset", label, color: getTuiPalette().mutedFg, x: cx, y: cy, w, isReset: true });
       }
       const rowsUsed = pills.length > 0 ? pills[pills.length - 1].y - y0 + 1 : 0;
       return { pills, rowsUsed };
@@ -246,23 +247,26 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         drawInlineMathLine(frame, inner.x, row++, inner.columns, sl, frame.theme.muted, inner);
       }
 
+      const pal = getTuiPalette();
+      const tip = pal.tooltip;
+
       if (geo.hasLegend) {
         for (const pill of geo.legend.pills) {
           if (pill.y >= inner.y + inner.rows) break;
           const isHid = !pill.isReset && hidden.has(pill.id);
           const style: StyleInput = pill.isReset
-            ? { fg: "#fbbf24", bg: "#1e293b", bold: true }
+            ? { fg: pal.amberFg, bg: tip.resetBg, bold: true }
             : isHid
-              ? { fg: "#475569", dim: true }
+              ? { fg: pal.faintFg, dim: true }
               : { fg: pill.color, bold: true };
           text(frame, pill.x, pill.y, `[${pill.label}]`, style, inner);
         }
       }
 
-      // Key raster cache by raw spec element props identity + hidden set + targetPx so live patches always redraw while 60fps hover skips SVG generation!
+      // Key raster cache by raw spec element props identity + hidden set + targetPx + theme mode so live patches and theme flips always redraw while 60fps hover skips SVG generation!
       const targetPx = inner.columns >= 80 ? 2000 : 1300;
       const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
-      const rKey = `${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
+      const rKey = `${pal.mode}|${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
       if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
         const svg = renderPlotSvg(pp, { hidden, omitLegend: geo.hasLegend });
         state.raster = renderSvgImage(svg, { maxWidthPx: targetPx });
@@ -283,7 +287,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         const ty = mapY(hov.py);
         const leftX = mapX(lay.L);
         const botY = mapY(lay.B);
-        const guideStyle: StyleInput = { fg: "#fbbf24" };
+        const guideStyle: StyleInput = { fg: tip.crosshairFg };
 
         for (let cx = leftX; cx < tx; cx++) {
           text(frame, cx, ty, "┄", guideStyle, iRect);
@@ -291,16 +295,16 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         for (let cy = ty + 1; cy <= botY; cy++) {
           text(frame, tx, cy, "┆", guideStyle, iRect);
         }
-        text(frame, tx, ty, "◎", { fg: "#fbbf24", bold: true }, iRect);
+        text(frame, tx, ty, "◎", { fg: tip.crosshairFg, bold: true }, iRect);
 
         const yBadge = ` ${hov.yLabel} `;
         const yBx = Math.max(inner.x, leftX - yBadge.length);
-        text(frame, yBx, ty, yBadge, { fg: "#0f172a", bg: "#fbbf24", bold: true }, inner);
+        text(frame, yBx, ty, yBadge, { fg: tip.badgeFg, bg: tip.badgeBg, bold: true }, inner);
 
         const xBadge = ` ${hov.xLabel} `;
         const xBx = Math.max(inner.x, Math.min(inner.x + inner.columns - xBadge.length, tx - Math.floor(xBadge.length / 2)));
         const xBy = Math.min(inner.y + inner.rows - 1, botY);
-        text(frame, xBx, xBy, xBadge, { fg: "#0f172a", bg: "#fbbf24", bold: true }, inner);
+        text(frame, xBx, xBy, xBadge, { fg: tip.badgeFg, bg: tip.badgeBg, bold: true }, inner);
 
         const rawTipLines = hov.tooltip.split(/\n+/).map((l) => l.trim()).filter(Boolean);
         const cardLines = [`● ${hov.seriesName}`, ...rawTipLines.slice(0, 4)];
@@ -317,13 +321,13 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
           if (yRow < inner.y || yRow >= inner.y + inner.rows) return;
           const body = ln.length > tipW - 3 ? `${ln.slice(0, tipW - 4)}…` : ln;
           const padded = ` ${body}`.padEnd(tipW - 1, " ");
-          text(frame, tipX, yRow, "┃", { fg: hov.color, bg: "#0f172a", bold: true }, inner);
+          text(frame, tipX, yRow, "┃", { fg: hov.color, bg: tip.bg, bold: true }, inner);
           text(
             frame,
             tipX + 1,
             yRow,
             padded,
-            li === 0 ? { fg: hov.color, bg: "#0f172a", bold: true } : { fg: "#e2e8f0", bg: "#0f172a" },
+            li === 0 ? { fg: hov.color, bg: tip.bg, bold: true } : { fg: tip.fg, bg: tip.bg },
             inner,
           );
         });
@@ -336,7 +340,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
           let fy = geo.footerY;
           for (const wl of wrapPlain(line, inner.columns)) {
             if (fy >= inner.y + inner.rows) break;
-            text(frame, inner.x, fy++, wl, { fg: "#fbbf24", bold: true }, inner);
+            text(frame, inner.x, fy++, wl, { fg: tip.crosshairFg, bold: true }, inner);
           }
         } else if (geo.capLines.length > 0) {
           let fy = geo.footerY;
@@ -526,7 +530,7 @@ const sliderPrimitive = definePrimitive<Empty, Empty, SliderProps, SliderParts>(
       const knob = Math.round(frac * (barW - 1));
       const track = "━".repeat(knob) + "●" + "─".repeat(Math.max(0, barW - 1 - knob));
       text(frame, rect.x, rect.y, prefix, part.focused ? frame.theme.primary : frame.theme.muted, rect);
-      const trackStyle: StyleInput = part.focused ? { fg: "#fbbf24", bold: true } : frame.theme.primary;
+      const trackStyle: StyleInput = part.focused ? { fg: getTuiPalette().amberFg, bold: true } : frame.theme.primary;
       text(frame, rect.x + prefix.length, rect.y, track, trackStyle, rect);
     };
     const keys = (key: Key, part: Part<Empty, Empty, SliderProps>) => {
@@ -647,7 +651,7 @@ const flowGraphPrimitive = definePrimitive<FlowTuiState, Empty, FlowTuiProps, Fl
       const iRect = imgRectFor(rect, capLines.length);
       const targetPx = inner.columns >= 80 ? 2000 : 1300;
       const manSig = manual ? [...manual].sort().join(",") : "opt";
-      const rKey = `${props.capSig}|${manSig}|${targetPx}`;
+      const rKey = `${getTuiPalette().mode}|${props.capSig}|${manSig}|${targetPx}`;
       if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
         const svg = renderFlowGraphSvg(props.flowProps, manual);
         state.raster = renderSvgImage(svg, { maxWidthPx: targetPx });

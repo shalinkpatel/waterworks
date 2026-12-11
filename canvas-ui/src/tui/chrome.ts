@@ -16,6 +16,7 @@ import {
 } from "tui";
 import type { ComponentRenderContext } from "@json-render/tui";
 import { estimateNodeRows, latexToUnicode, wrapPlain, type Empty } from "./text";
+import { getTuiPalette } from "./theme";
 
 export interface ElementHit {
   key: string;
@@ -161,9 +162,10 @@ function drawRegionBox(
   const r = clampRect(rect, bounds);
   if (r.columns < 2 || r.rows < 2) return;
 
+  const pal = getTuiPalette();
   const cells = frame.cells;
-  const hatchStyle = frame.styles.style({ fg: "#0f766e", dim: true });
-  const shadeStyle = frame.styles.style({ fg: "#2dd4bf", dim: true });
+  const hatchStyle = frame.styles.style({ fg: pal.hatchFg, dim: true });
+  const shadeStyle = frame.styles.style({ fg: pal.shadeFg, dim: true });
 
   // Only fill empty background cells (0 or space) so underlying text stays completely readable.
   for (let y = r.y + 1; y < r.y + r.rows - 1; y++) {
@@ -194,7 +196,7 @@ function drawRegionBox(
   });
 
   if (opts.badge) {
-    text(frame, r.x, r.y, ` ${opts.badge} `, { fg: "#0f1115", bg: "#2dd4bf", bold: true }, bounds);
+    text(frame, r.x, r.y, ` ${opts.badge} `, { fg: pal.overlay.badgeFg, bg: pal.overlay.badgeBg, bold: true }, bounds);
   }
 }
 
@@ -284,9 +286,10 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
         } else {
           drawRegionBox(frame, b.bodyRect, b.bodyRect, { border: "rounded", hatch: false });
         }
+        const pal = getTuiPalette();
         const hint = " AREA · Drag box, or press Enter for whole viewport · Esc cancel ";
         const hx = Math.max(rect.x, rect.x + rect.columns - hint.length - 1);
-        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: "#0f172a", bg: "#2dd4bf", bold: true }, rect);
+        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: pal.overlay.hintFg, bg: pal.overlay.hintBg, bold: true }, rect);
       }
       if (b.mode === "element") {
         let target: ElementHit | null = b.hoveredKey ? (b.hits.find((h) => h.key === b.hoveredKey) ?? null) : null;
@@ -301,10 +304,11 @@ const overlayPrimitive = definePrimitive<Empty, Empty, OverlayProps, OverlayPart
             title: `▸ ${target.type}#${target.key}`,
           });
         }
+        const pal = getTuiPalette();
         const idx = target ? b.hits.findIndex((h) => h.key === target!.key) + 1 : 0;
         const hint = ` ELEMENT (${idx}/${b.hits.length}) · ↑/↓/←/→ or hover · Enter/Click pick · Esc cancel `;
         const hx = Math.max(rect.x, rect.x + rect.columns - hint.length - 1);
-        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: "#0f172a", bg: "#fbbf24", bold: true }, rect);
+        text(frame, hx, rect.y, hint.slice(0, rect.columns), { fg: pal.overlay.warnFg, bg: pal.overlay.warnBg, bold: true }, rect);
       }
     };
 
@@ -426,16 +430,17 @@ const footerPrimitive = definePrimitive<Empty, Empty, FooterProps, FooterParts>(
     const draw = (part: Part<Empty, Empty, FooterProps>) => {
       const { frame, rect, props } = part;
       if (rect.columns <= 0 || rect.rows <= 0) return;
-      const barBg: StyleInput = { fg: "#94a3b8", bg: "#111827" };
+      const bar = getTuiPalette().bar;
+      const barBg: StyleInput = { fg: bar.fg, bg: bar.bg };
       text(frame, rect.x, rect.y, " ".repeat(rect.columns), barBg, rect);
       const { left, spans } = footerSpans(props, rect.columns);
       if (left) {
-        text(frame, rect.x, rect.y, left, { fg: "#e2e8f0", bg: "#111827", bold: true }, rect);
+        text(frame, rect.x, rect.y, left, { fg: bar.titleFg, bg: bar.bg, bold: true }, rect);
       }
       for (const s of spans) {
         const style: StyleInput = s.active
-          ? { fg: "#0f1115", bg: "#2dd4bf", bold: true }
-          : { fg: "#cbd5e1", bg: "#1f2937" };
+          ? { fg: bar.btnActiveFg, bg: bar.btnActiveBg, bold: true }
+          : { fg: bar.btnFg, bg: bar.btnBg };
         text(frame, rect.x + s.start, rect.y, s.label, style, rect);
       }
     };
@@ -467,29 +472,30 @@ interface ThreadLine {
 }
 
 function buildThreadLines(c: CommentEntry, idx: number, width: number): ThreadLine[] {
+  const m = getTuiPalette().modal;
   const out: ThreadLine[] = [];
   const statusTag = c.cleared ? "✓ Resolved" : c.replies.length > 0 ? "↩ Replied" : "• Pending";
   out.push({
     text: `#${idx + 1} · ${c.target}   [${statusTag}]`,
-    style: { fg: "#2dd4bf", bold: true, bg: "#0f172a" },
+    style: { fg: m.border, bold: true, bg: m.bg },
   });
-  out.push({ text: "", style: { bg: "#0f172a" } });
-  out.push({ text: "Comment", style: { fg: "#94a3b8", bold: true, bg: "#0f172a" } });
+  out.push({ text: "", style: { bg: m.bg } });
+  out.push({ text: "Comment", style: { fg: m.muted, bold: true, bg: m.bg } });
   for (const l of wrapPlain(c.text, width)) {
-    out.push({ text: l, style: { fg: "#f1f5f9", bg: "#0f172a" } });
+    out.push({ text: l, style: { fg: m.fg, bg: m.bg } });
   }
   if (c.replies.length === 0) {
-    out.push({ text: "", style: { bg: "#0f172a" } });
-    out.push({ text: "Waiting for agent reply…", style: { fg: "#64748b", italic: true, bg: "#0f172a" } });
+    out.push({ text: "", style: { bg: m.bg } });
+    out.push({ text: "Waiting for agent reply…", style: { fg: m.faint, italic: true, bg: m.bg } });
   } else {
     c.replies.forEach((r, ri) => {
-      out.push({ text: "", style: { bg: "#0f172a" } });
+      out.push({ text: "", style: { bg: m.bg } });
       out.push({
         text: `Agent Reply${c.replies.length > 1 ? ` ${ri + 1}` : ""}`,
-        style: { fg: "#fbbf24", bold: true, bg: "#0f172a" },
+        style: { fg: m.replyFg, bold: true, bg: m.bg },
       });
       for (const l of wrapPlain(r, width)) {
-        out.push({ text: l, style: { fg: "#e2e8f0", bg: "#0f172a" } });
+        out.push({ text: l, style: { fg: m.fg, bg: m.bg } });
       }
     });
   }
@@ -599,8 +605,9 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
     const draw = (part: Part<Empty, Empty, CommentsModalProps>) => {
       const { comments, commentBadge, session } = part.props;
       const frame = part.frame;
+      const m = getTuiPalette().modal;
       const modal = computeRect(part.rect);
-      const bgStyle: StyleInput = { fg: "#e2e8f0", bg: "#0f172a" };
+      const bgStyle: StyleInput = { fg: m.fg, bg: m.bg };
       const blank = " ".repeat(modal.columns);
       for (let r = 0; r < modal.rows; r++) {
         text(frame, modal.x, modal.y + r, blank, bgStyle, modal);
@@ -615,9 +622,9 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
 
       const boxInner = drawBox(frame.cells, modal, {
         border: "rounded",
-        style: frame.styles.style({ fg: "#2dd4bf", bg: "#0f172a" }),
+        style: frame.styles.style({ fg: m.border, bg: m.bg }),
         title,
-        titleStyle: frame.styles.style({ fg: "#f8fafc", bg: "#0f172a", bold: true }),
+        titleStyle: frame.styles.style({ fg: m.fg, bg: m.bg, bold: true }),
       });
       const inner = inset(boxInner, [0, 1]);
       if (inner.rows < 4 || inner.columns < 20) return;
@@ -632,7 +639,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
           inner.x,
           inner.y + 1,
           "No comments yet. Press c (drag area) or e (pick element) to leave a comment.",
-          { fg: "#94a3b8", bg: "#0f172a" },
+          { fg: m.muted, bg: m.bg },
           inner,
         );
       } else if (detailOpen && selIdx >= 0) {
@@ -643,7 +650,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
         const scroll = Math.max(0, Math.min(maxScroll, Number(session.getValue("/__wwCommentDetailScroll") ?? 0)));
         const endLine = Math.min(lines.length, scroll + bodyRows);
         const hdr = `FULL THREAD  (${scroll + 1}–${endLine} of ${lines.length} lines)`;
-        text(frame, inner.x, inner.y, hdr.slice(0, inner.columns), { fg: "#94a3b8", bold: true, bg: "#0f172a" }, inner);
+        text(frame, inner.x, inner.y, hdr.slice(0, inner.columns), { fg: m.muted, bold: true, bg: m.bg }, inner);
         for (let i = 0; i < bodyRows; i++) {
           const ln = lines[scroll + i];
           if (!ln) break;
@@ -656,7 +663,7 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
         const prevW = Math.max(16, inner.x + inner.columns - prevX);
 
         const listClip: Rect = { x: inner.x, y: inner.y, columns: listW, rows: contentH };
-        text(frame, inner.x, inner.y, `THREADS (${comments.length})`, { fg: "#94a3b8", bold: true, bg: "#0f172a" }, listClip);
+        text(frame, inner.x, inner.y, `THREADS (${comments.length})`, { fg: m.muted, bold: true, bg: m.bg }, listClip);
         const listBodyRows = Math.max(1, contentH - 1);
         let startIdx = 0;
         if (selIdx >= listBodyRows) {
@@ -673,20 +680,20 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
           const rawLabel = `${selected ? "▸" : " "} #${ci + 1} ${badge} ${c.target}: ${bodyPreview}`;
           const rowText = rawLabel.length > listW ? `${rawLabel.slice(0, listW - 1)}…` : rawLabel.padEnd(listW, " ");
           const style: StyleInput = selected
-            ? { fg: "#fbbf24", bg: "#1e293b", bold: true }
+            ? { fg: m.selFg, bg: m.selBg, bold: true }
             : c.cleared
-              ? { fg: "#64748b", bg: "#0f172a" }
-              : { fg: "#cbd5e1", bg: "#0f172a" };
+              ? { fg: m.faint, bg: m.bg }
+              : { fg: m.fg, bg: m.bg };
           text(frame, inner.x, inner.y + 1 + r, rowText, style, listClip);
         }
 
         for (let r = 0; r < contentH; r++) {
-          text(frame, divX, inner.y + r, "│", { fg: "#334155", bg: "#0f172a" }, inner);
+          text(frame, divX, inner.y + r, "│", { fg: m.div, bg: m.bg }, inner);
         }
 
         if (selIdx >= 0) {
           const prevClip: Rect = { x: prevX, y: inner.y, columns: prevW, rows: contentH };
-          text(frame, prevX, inner.y, "PREVIEW (Enter to open full thread)", { fg: "#94a3b8", bold: true, bg: "#0f172a" }, prevClip);
+          text(frame, prevX, inner.y, "PREVIEW (Enter to open full thread)", { fg: m.muted, bold: true, bg: m.bg }, prevClip);
           const lines = buildThreadLines(comments[selIdx], selIdx, prevW);
           const avail = Math.max(1, contentH - 1);
           const overflow = lines.length > avail;
@@ -702,18 +709,18 @@ const commentsModalPrimitive = definePrimitive<Empty, Empty, CommentsModalProps,
               prevX,
               inner.y + 1 + showCount,
               `… +${more} more lines — press Enter to open & scroll`,
-              { fg: "#2dd4bf", bold: true, bg: "#0f172a" },
+              { fg: m.border, bold: true, bg: m.bg },
               prevClip,
             );
           }
         }
       }
 
-      text(frame, inner.x, sepY, "─".repeat(inner.columns), { fg: "#334155", bg: "#0f172a" }, inner);
+      text(frame, inner.x, sepY, "─".repeat(inner.columns), { fg: m.div, bg: m.bg }, inner);
       const hint = detailOpen
         ? "↑/↓ or j/k: Scroll   PgUp/PgDn: Page   Esc: Back to list"
         : "↑/↓ or j/k: Select   Enter / Double-click: Open full thread   Esc: Close";
-      text(frame, inner.x, hintY, hint.slice(0, inner.columns), { fg: "#94a3b8", bg: "#0f172a" }, inner);
+      text(frame, inner.x, hintY, hint.slice(0, inner.columns), { fg: m.muted, bg: m.bg }, inner);
     };
 
     const mouse = (key: Key, part: Part<Empty, Empty, CommentsModalProps>) => {

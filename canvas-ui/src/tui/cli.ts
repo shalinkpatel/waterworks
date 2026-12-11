@@ -10,16 +10,17 @@ import {
   attachBridge,
   wrapWithChrome,
   wwTuiComponents,
-  wwTuiTheme,
   type CommentEntry,
   type DraftSelection,
   type TuiInteractionBridge,
 } from "./components";
+import { detectTuiThemeMode, getTuiPalette, getTuiThemeMode, setTuiThemeMode } from "./theme";
 
 interface Credentials {
   baseUrl: string;
   endpoint: string;
   token: string;
+  theme?: string;
 }
 
 interface WireMessage {
@@ -36,15 +37,17 @@ function parseArgs(argv: string[]): Credentials {
   let baseUrl = process.env.WW_URL || "http://127.0.0.1:7420";
   let endpoint = process.env.WW_ENDPOINT || "";
   let token = process.env.WW_TOKEN || "";
+  let theme: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--url" && argv[i + 1]) baseUrl = argv[++i];
     else if (arg === "--endpoint" && argv[i + 1]) endpoint = argv[++i];
     else if (arg === "--token" && argv[i + 1]) token = argv[++i];
+    else if (arg === "--theme" && argv[i + 1]) theme = argv[++i];
     else if (arg === "-h" || arg === "--help") {
       console.error(
-        "Usage: ww canvas view <canvas-url | endpoint-id> | --endpoint <id> --token <token> [--url <base-url>]",
+        "Usage: ww canvas view <canvas-url | endpoint-id> [--theme light|dark] | --endpoint <id> --token <token> [--url <base-url>]",
       );
       process.exit(0);
     } else if (!arg.startsWith("-")) {
@@ -81,7 +84,7 @@ function parseArgs(argv: string[]): Credentials {
     console.error("ww canvas view: canvas URL or --endpoint and --token are required");
     process.exit(1);
   }
-  return { baseUrl: baseUrl.replace(/\/$/, ""), endpoint, token };
+  return { baseUrl: baseUrl.replace(/\/$/, ""), endpoint, token, theme };
 }
 
 function applyLegacyPanelPatch(panels: LegacyPanel[], payload: Record<string, unknown>): LegacyPanel[] {
@@ -117,6 +120,8 @@ function applyLegacyPanelPatch(panels: LegacyPanel[], payload: Record<string, un
 
 async function main() {
   const creds = parseArgs(process.argv.slice(2));
+  const detectedMode = await detectTuiThemeMode(creds.theme);
+  setTuiThemeMode(detectedMode);
   let title = "Waterworks canvas";
   let status = "connecting";
   let source: string | null = null;
@@ -216,7 +221,7 @@ async function main() {
   app = runTui({
     spec: wrapWithChrome(null, { title, status }),
     components: wwTuiComponents,
-    theme: wwTuiTheme,
+    theme: getTuiPalette().theme,
     mouse: true,
     keys: (key) => {
       if (!key.alone) return false;
@@ -241,6 +246,12 @@ async function main() {
       }
       if (key.name === "char" && key.text === "m") {
         bridge.onToggleComments();
+        return true;
+      }
+      if (key.name === "char" && key.text === "t") {
+        const next = setTuiThemeMode(getTuiThemeMode() === "light" ? "dark" : "light");
+        Object.assign(app.tui.frame.theme, next.theme);
+        app.tui.redraw();
         return true;
       }
       const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
