@@ -8,7 +8,12 @@ import { buildGlossaryFromSpec, hitTestSvgSymbols, lookupGlossary, normalizeSymb
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
 import { computePlotLayout, renderPlotSvg, resolveHiddenSeries } from "./plot";
 import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
+import { readDiskCache, setDiskCacheDir, writeDiskCache } from "./tui/disk-cache";
+import { drawSlicedImage, encodeKittyLocalFile, encodeKittyZlib, setKittyTransportMode } from "./tui/kitty";
+import { interleavedAround } from "./tui/prewarm";
 import { getTuiPalette, parseOsc11Luminance, setTuiThemeMode } from "./tui/theme";
+import { computeVisibleSlice } from "./tui/viewport";
+import { JobPriority, PriorityJobQueue } from "./tui/worker-pool";
 import { latexToUnicode } from "./tui/text";
 import { attachBridge, wrapWithChrome, wwTuiComponents, type DraftSelection, type TuiInteractionBridge } from "./tui/components";
 
@@ -624,4 +629,113 @@ test("Plot supports quadrant zoom, filter-group cross-toggles, and multi-row leg
   t.click(zx, zoomRow);
   t.settle();
   assert.ok(t.screen().some((l) => l.includes("[⊖ Full View]")), "clicking Zoom Quadrant must switch to Full View");
+});
+
+test("rearchitected TUI pipeline: PriorityJobQueue, o=z/SHM Kitty encoding, U=1 row slicing, disk cache, viewport, and outward spiral", async () => {
+  const { mkdtempSync, rmSync, unlinkSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  // 1) PriorityJobQueue reserves 1 slot for VISIBLE, preempts PRELOAD, and cancels queued preloads
+  const q = new PriorityJobQueue<string>(2);
+  q.enqueue("p1", JobPriority.PRELOAD);
+  q.enqueue("p2", JobPriority.PRELOAD);
+  assert.equal(q.startNext()?.key, "p1", "first preload starts");
+  assert.equal(q.startNext(), null, "second preload must wait to keep 1 slot reserved for VISIBLE");
+  q.enqueue("v1", JobPriority.VISIBLE);
+  assert.equal(q.startNext()?.key, "v1", "VISIBLE takes the reserved slot immediately");
+  const cancelled = q.cancelPreloads();
+  assert.deepEqual(cancelled, ["p2"], "queued preload p2 cancelled while running p1 untouched");
+  q.finish("p1");
+  q.finish("v1");
+
+  // 2) Outward spiral ordering
+  assert.deepEqual(interleavedAround(2, 6), [2, 3, 1, 4, 0, 5]);
+
+  // 3) Kitty o=z zlib encoding + local tempfile (t=t) + Linux POSIX SHM (t=s) encoding
+  const zWire = encodeKittyZlib(42, 2, 2, new Uint8Array([1, 2, 3, 4]));
+  assert.ok(zWire.startsWith("\x1b_Ga=t,f=32,s=2,v=2,o=z,i=42,q=2,m=0;"));
+  const tWire = encodeKittyLocalFile(43, 1, 1, new Uint8Array([0, 0, 0, 0]), "tempfile");
+  assert.ok(tWire.startsWith("\x1b_Ga=t,t=t,f=32,s=1,v=1,i=43,q=2;"));
+  const b64Path = tWire.slice(tWire.indexOf(";") + 1, tWire.lastIndexOf("\x1b\\"));
+  try { unlinkSync(Buffer.from(b64Path, "base64").toString("utf8")); } catch {}
+
+  const { existsSync, readFileSync, statSync } = await import("node:fs");
+  if (existsSync("/dev/shm")) {
+    const rgba = new Uint8Array([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]);
+    const shmWire = encodeKittyLocalFile(44, 2, 2, rgba, "shm");
+    assert.ok(shmWire.startsWith("\x1b_Ga=t,t=s,f=32,s=2,v=2,i=44,q=2;"));
+    const shmName = Buffer.from(shmWire.slice(shmWire.indexOf(";") + 1, shmWire.lastIndexOf("\x1b\\")), "base64").toString("utf8");
+    assert.ok(shmName.startsWith("/ww-tui-"), `expected /ww-tui- shm name, got ${shmName}`);
+    const shmPath = `/dev/shm${shmName}`;
+    try {
+      const bytes = readFileSync(shmPath);
+      assert.deepEqual([...bytes], [...rgba], "SHM file must contain exact RGBA bytes");
+      assert.equal(statSync(shmPath).mode & 0o777, 0o600, "SHM file must be owner-only 0600");
+    } finally {
+      try { unlinkSync(shmPath); } catch {}
+    }
+
+    // End-to-end drawCachedImage in SHM mode
+    const shmTui = createTestTui({
+      spec: { root: "t", elements: { t: { type: "Text", props: { content: "" }, children: [] } } },
+      components: wwTuiComponents,
+      columns: 20,
+      rows: 6,
+    });
+    const shmFrame = shmTui.tui.frame as typeof shmTui.tui.frame & { graphics?: boolean; graphicsOut?: string[] };
+    shmFrame.graphics = true;
+    shmFrame.graphicsOut = [];
+    setKittyTransportMode("shm");
+    try {
+      const shmImg = createImage(new Uint8Array(4), 2, 2);
+      drawCachedImage(shmFrame, { x: 0, y: 0, columns: 4, rows: 2 }, shmImg, { data: rgba, encoding: "rgba", width: 2, height: 2 });
+      const cmd = shmFrame.graphicsOut.find((s) => s.includes("a=t,t=s,f=32,s=2,v=2,"));
+      assert.ok(cmd, "drawCachedImage must emit t=s SHM command in shm mode");
+      const name2 = Buffer.from(cmd.slice(cmd.indexOf(";") + 1, cmd.lastIndexOf("\x1b\\")), "base64").toString("utf8");
+      try { unlinkSync(`/dev/shm${name2}`); } catch {}
+    } finally {
+      setKittyTransportMode("png");
+    }
+  }
+
+  // 4) U=1 row-sliced virtual placement emits full a=p once and slices rows without re-transmission
+  const sliceTui = createTestTui({
+    spec: { root: "t", elements: { t: { type: "Text", props: { content: "" }, children: [] } } },
+    components: wwTuiComponents,
+    columns: 20,
+    rows: 6,
+  });
+  const sFrame = sliceTui.tui.frame as typeof sliceTui.tui.frame & { graphics?: boolean; graphicsOut?: string[] };
+  sFrame.graphics = true;
+  sFrame.graphicsOut = [];
+  const img = createImage(new Uint8Array(4), 100, 100);
+  const payload = { data: new Uint8Array([1, 2, 3]), encoding: "zlib" as const, width: 100, height: 100 };
+  drawSlicedImage(sFrame, { x: 0, y: 0, columns: 10, rows: 4 }, img, 10, 12, 3, payload);
+  assert.ok(sFrame.graphicsOut.some((s) => s.includes("a=t,f=32,s=100,v=100,o=z")), "transmits once via o=z");
+  assert.ok(sFrame.graphicsOut.some((s) => s.includes("a=p,U=1,") && s.includes(",c=10,r=12,")), "places full 10x12 virtual image");
+  const outCountAfterFirst = sFrame.graphicsOut.length;
+  drawSlicedImage(sFrame, { x: 0, y: 0, columns: 10, rows: 4 }, img, 10, 12, 5, payload);
+  assert.equal(sFrame.graphicsOut.length, outCountAfterFirst, "scrolling U=1 slice transmits ZERO extra bytes");
+
+  // 5) Row-level viewport slicing
+  const layout = { offsets: [0, 11, 22], heights: [10, 10, 10], totalRows: 32 };
+  const slices = computeVisibleSlice(layout, 6, 10);
+  assert.equal(slices.length, 2);
+  assert.deepEqual(slices[0], { index: 0, fullHeight: 10, srcRowOffset: 6, destOffsetY: 0, visibleRows: 4 });
+  assert.deepEqual(slices[1], { index: 1, fullHeight: 10, srcRowOffset: 0, destOffsetY: 5, visibleRows: 5 });
+
+  // 6) Content-addressed disk cache roundtrip
+  const tmpDir = mkdtempSync(join(tmpdir(), "ww-disk-cache-test-"));
+  try {
+    setDiskCacheDir(tmpDir);
+    writeDiskCache("k1", { width: 10, height: 20, aspect: 0.5 }, new Uint8Array([9, 8, 7]));
+    const hit = readDiskCache("k1");
+    assert.ok(hit !== null);
+    assert.equal(hit.meta.width, 10);
+    assert.deepEqual([...hit.payload], [9, 8, 7]);
+  } finally {
+    setDiskCacheDir(null);
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

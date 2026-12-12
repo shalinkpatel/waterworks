@@ -26,6 +26,7 @@ import {
 import { setActiveMathHitSink, type RenderedMathHit } from "./math";
 import { estimateNodeRows, latexToUnicode, wrapPlain, type Empty } from "./text";
 import { getTuiPalette } from "./theme";
+import { computeCumulativeLayout, computeVisibleSlice, setActiveBlockClip } from "./viewport";
 
 export interface ElementHit {
   key: string;
@@ -1023,49 +1024,45 @@ export const ChromeHost = (ctx: ComponentRenderContext) => {
         yCur += hh;
       }
       const items = hasPinnedHeader ? rootNode.children.slice(1) : rootNode.children;
-      const maxIdx = Math.max(0, items.length - 1);
-      const rawIdx = Number(ctx.session.getValue("/__wwScrollIdx") ?? 0);
-      const scrollIdx = Math.max(0, Math.min(maxIdx, Number.isFinite(rawIdx) ? Math.floor(rawIdx) : 0));
-      curScrollIdx = scrollIdx;
-      if (Number(ctx.session.getValue("/__wwScrollMax") ?? -1) !== maxIdx) {
-        ctx.session.setValue("/__wwScrollMax", maxIdx);
+      const availRows = Math.max(1, bodyRect.y + bodyRect.rows - yCur);
+      const layout = computeCumulativeLayout(items, bodyRect.columns, ctx.session, 1);
+      const maxScrollRow = Math.max(0, layout.totalRows - availRows);
+      const rawRow = Number(ctx.session.getValue("/__wwScrollIdx") ?? 0);
+      const scrollRow = Math.max(0, Math.min(maxScrollRow, Number.isFinite(rawRow) ? Math.floor(rawRow) : 0));
+      curScrollIdx = scrollRow;
+      if (Number(ctx.session.getValue("/__wwScrollMax") ?? -1) !== maxScrollRow) {
+        ctx.session.setValue("/__wwScrollMax", maxScrollRow);
       }
-      scrollLabel = ` · [${scrollIdx + 1}/${items.length} j/k scroll]`;
-      const avail = bodyRect.y + bodyRect.rows;
-      for (let i = scrollIdx; i < items.length && yCur < avail; i++) {
-        const ch = items[i];
-        const rem = avail - yCur;
-        const est = estimateNodeRows(ch, bodyRect.columns, ctx.session);
-        if (i > scrollIdx && est > rem && (NON_SPLITTABLE.has(ch.type) || rem < 6)) {
-          if (rem >= 3) {
-            const np = (ch.props || {}) as Record<string, unknown>;
-            const nextTitle =
-              typeof np.title === "string" && np.title
-                ? latexToUnicode(np.title)
-                : typeof np.label === "string" && np.label
-                  ? latexToUnicode(np.label)
-                  : ch.type === "Tabs" && ch.children[0]
-                    ? latexToUnicode(String((ch.children[0].props as Record<string, unknown>)?.title || "Interactive View"))
-                    : ch.type;
-            const fillRect: Rect = { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: rem };
-            const inner = drawBox(ctx.frame.cells, fillRect, {
-              border: "rounded",
-              style: ctx.frame.styles.style(ctx.frame.theme.border),
-              title: `↓ Next: ${nextTitle}`,
-              titleStyle: ctx.frame.styles.style(ctx.frame.theme.muted),
-            });
-            if (inner.rows >= 1 && inner.columns >= 10) {
-              const midY = inner.y + Math.floor(inner.rows / 2);
-              const msg = `↓ ${ch.type} (${est} rows · ${items.length - i} more blocks below) — press j / ↓ to reveal`;
-              const startX = inner.x + Math.max(0, Math.floor((inner.columns - msg.length) / 2));
-              text(ctx.frame, startX, midY, msg.slice(0, inner.columns), ctx.frame.theme.muted, inner);
-            }
-          }
-          break;
+      if (Number(ctx.session.getValue("/__wwViewportRows") ?? -1) !== availRows) {
+        ctx.session.setValue("/__wwViewportRows", availRows);
+      }
+      const pct = maxScrollRow > 0 ? Math.round((scrollRow / maxScrollRow) * 100) : 100;
+      scrollLabel = ` · [${pct}% · ${scrollRow}/${layout.totalRows}r]`;
+
+      const slices = computeVisibleSlice(layout, scrollRow, availRows);
+      if (slices.length > 0) {
+        const centerBlock = slices[0].index + (hasPinnedHeader ? 1 : 0);
+        if (Number(ctx.session.getValue("/__wwCenterBlock") ?? -1) !== centerBlock) {
+          ctx.session.setValue("/__wwCenterBlock", centerBlock);
         }
-        const h = Math.min(rem, est);
-        trackingRender(ch, { x: bodyRect.x, y: yCur, columns: bodyRect.columns, rows: h });
-        yCur += h + 1;
+      }
+      for (const slice of slices) {
+        const ch = items[slice.index];
+        setActiveBlockClip({
+          fullHeight: slice.fullHeight,
+          srcRowOffset: slice.srcRowOffset,
+          visibleRows: slice.visibleRows,
+        });
+        try {
+          trackingRender(ch, {
+            x: bodyRect.x,
+            y: yCur + slice.destOffsetY,
+            columns: bodyRect.columns,
+            rows: slice.visibleRows,
+          });
+        } finally {
+          setActiveBlockClip(null);
+        }
       }
     } else {
       trackingRender(body, bodyRect);
