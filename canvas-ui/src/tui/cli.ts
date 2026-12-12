@@ -14,8 +14,17 @@ import {
   type DraftSelection,
   type TuiInteractionBridge,
 } from "./components";
-import { renderMathImage, renderSvgImage, setPreferKittyPng } from "./math";
+import {
+  cleanupKittyGraphics,
+  ingestRasterResult,
+  isRasterCached,
+  probeKittyTransport,
+  setActiveRasterPool,
+  setPreferKittyPng,
+} from "./math";
+import { enqueueOutwardPrewarm } from "./prewarm";
 import { detectTuiThemeMode, getTuiPalette, getTuiThemeMode, setTuiThemeMode } from "./theme";
+import { RasterWorkerPool } from "./worker-pool";
 
 interface Credentials {
   baseUrl: string;
@@ -123,6 +132,15 @@ async function main() {
   const creds = parseArgs(process.argv.slice(2));
   const detectedMode = await detectTuiThemeMode(creds.theme);
   setTuiThemeMode(detectedMode);
+  const hasKitty =
+    process.env.TERM === "xterm-rex" ||
+    process.env.TERM_PROGRAM === "rex" ||
+    process.env.TERM === "xterm-kitty" ||
+    process.env.TERM === "xterm-ghostty" ||
+    Boolean(process.env.KITTY_WINDOW_ID);
+  if (hasKitty) {
+    await probeKittyTransport();
+  }
   let title = "Waterworks canvas";
   let status = "connecting";
   let source: string | null = null;
@@ -225,23 +243,25 @@ async function main() {
     theme: getTuiPalette().theme,
     mouse: true,
     keys: (key) => {
+      const scrollBy = (delta: number) => {
+        const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
+        const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+        const next = Math.max(0, Math.min(max, cur + delta));
+        if (next !== cur) {
+          app.session.setValue("/__wwScrollIdx", next);
+          app.tui.redraw();
+          schedulePrewarm(currentSpec);
+        }
+        return true;
+      };
       if (key.name === "mouse" && key.mouse) {
         if (
           !app.session.getValue("/__wwComposerOpen") &&
           !app.session.getValue("/__wwCommentsOpen") &&
           !bridge.mode
         ) {
-          const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
-          const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
-          if (key.mouse.action === "scroll-down" || key.mouse.action === "scroll-up") {
-            const delta = key.mouse.action === "scroll-down" ? 1 : -1;
-            const next = Math.max(0, Math.min(max, cur + delta));
-            if (next !== cur) {
-              app.session.setValue("/__wwScrollIdx", next);
-              app.tui.redraw();
-            }
-            return true;
-          }
+          if (key.mouse.action === "scroll-down") return scrollBy(3);
+          if (key.mouse.action === "scroll-up") return scrollBy(-3);
         }
         return false;
       }
@@ -272,24 +292,27 @@ async function main() {
       if (key.name === "char" && key.text === "t") {
         const next = setTuiThemeMode(getTuiThemeMode() === "light" ? "dark" : "light");
         Object.assign(app.tui.frame.theme, next.theme);
+        pool?.bumpGeneration();
         app.tui.redraw();
         schedulePrewarm(currentSpec);
         return true;
       }
       const cur = Number(app.session.getValue("/__wwScrollIdx") ?? 0);
       const max = Number(app.session.getValue("/__wwScrollMax") ?? 0);
+      const pageRows = Math.max(4, Number(app.session.getValue("/__wwViewportRows") ?? 20) - 2);
       const setScroll = (next: number) => {
         const clamped = Math.max(0, Math.min(max, next));
         if (clamped !== cur) {
           app.session.setValue("/__wwScrollIdx", clamped);
           app.tui.redraw();
+          schedulePrewarm(currentSpec);
         }
         return true;
       };
-      if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 1);
-      if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 1);
-      if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + 3);
-      if (key.name === "pageup") return setScroll(cur - 3);
+      if ((key.name === "char" && key.text === "j") || key.name === "down") return setScroll(cur + 2);
+      if ((key.name === "char" && key.text === "k") || key.name === "up") return setScroll(cur - 2);
+      if (key.name === "pagedown" || (key.name === "char" && key.text === " ")) return setScroll(cur + pageRows);
+      if (key.name === "pageup") return setScroll(cur - pageRows);
       if (key.name === "char" && key.text === "g") return setScroll(0);
       if (key.name === "char" && key.text === "G") return setScroll(max);
       return false;
@@ -354,86 +377,38 @@ async function main() {
 
   attachBridge(app.session, bridge);
   // Enable Kitty graphics protocol on Rex, Ghostty, and Kitty for crisp MathJax SVG rendering.
-  if (
-    process.env.TERM === "xterm-rex" ||
-    process.env.TERM_PROGRAM === "rex" ||
-    process.env.TERM === "xterm-kitty" ||
-    process.env.TERM === "xterm-ghostty" ||
-    process.env.KITTY_WINDOW_ID
-  ) {
+  if (hasKitty) {
     app.tui.frame.graphics = true;
     setPreferKittyPng(true);
   }
 
+  let pool: RasterWorkerPool | null = null;
+  try {
+    pool = new RasterWorkerPool(
+      new URL("./raster-worker.mjs", import.meta.url),
+      (res) => {
+        if (!stopped && ingestRasterResult(res)) {
+          app.tui.redraw();
+        }
+      },
+      2,
+    );
+    setActiveRasterPool(pool);
+  } catch {
+    // Fallback to sync rendering if worker bundle is unavailable.
+  }
+
   let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
-  let prewarmGen = 0;
-  const cancelPrewarm = () => {
-    prewarmGen++;
-    if (prewarmTimer) {
-      clearTimeout(prewarmTimer);
-      prewarmTimer = undefined;
-    }
-  };
   const schedulePrewarm = (spec: Spec | null) => {
-    cancelPrewarm();
-    if (!spec?.elements || stopped) return;
-    const gen = prewarmGen;
-    const tasks: Array<() => void> = [];
-    const seen = new Set<string>();
-    const mathColor = getTuiPalette().mathColor;
-    const inlineRe = /(\\\(.+?\\\)|\$[^$\n]+\$)/g;
-    const queueInline = (str: unknown) => {
-      if (typeof str !== "string" || (!str.includes("$") && !str.includes("\\("))) return;
-      inlineRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = inlineRe.exec(str)) !== null) {
-        const tok = m[0];
-        const latex = tok.startsWith("\\(") ? tok.slice(2, -2) : tok.slice(1, -1);
-        const k = `i\0${latex}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          tasks.push(() => { renderMathImage(latex, { display: false, color: mathColor, maxWidthPx: 960 }); });
-        }
-      }
-    };
-    for (const el of Object.values(spec.elements)) {
-      const p = (el.props || {}) as Record<string, unknown>;
-      if (el.type === "Equation" && typeof p.latex === "string") {
-        const k = `d\0${p.latex}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          tasks.push(() => { renderMathImage(p.latex as string, { display: true, color: mathColor, maxWidthPx: 2600 }); });
-        }
-        queueInline(p.prose);
-        if (Array.isArray(p.vars)) {
-          for (const v of p.vars as Array<{ sym?: string; desc?: string }>) {
-            if (typeof v.sym === "string") queueInline(`$${v.sym}$`);
-            queueInline(v.desc);
-          }
-        }
-      } else if (el.type === "Markdown" || el.type === "Callout") {
-        queueInline(p.content);
-      } else if (el.type === "Figure" && typeof p.svg === "string") {
-        const k = `s\0${p.svg.slice(0, 128)}\0${p.svg.length}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          tasks.push(() => { renderSvgImage(p.svg as string, { maxWidthPx: 3000 }); });
-        }
-      }
-    }
-    let idx = 0;
-    const step = () => {
-      if (stopped || gen !== prewarmGen || idx >= tasks.length) return;
-      tasks[idx++]();
-      if (idx < tasks.length) {
-        prewarmTimer = setTimeout(step, 16);
-        prewarmTimer.unref?.();
-      }
-    };
-    if (tasks.length > 0) {
-      prewarmTimer = setTimeout(step, 80);
-      prewarmTimer.unref?.();
-    }
+    if (prewarmTimer) clearTimeout(prewarmTimer);
+    if (!pool || !spec || stopped) return;
+    pool.cancelPreloads();
+    prewarmTimer = setTimeout(() => {
+      if (!pool || !spec || stopped) return;
+      const center = Math.max(0, Number(app.session.getValue("/__wwCenterBlock") ?? 0));
+      enqueueOutwardPrewarm(pool, spec, center, isRasterCached);
+    }, 40);
+    prewarmTimer.unref?.();
   };
 
   const applyMessage = (msg: WireMessage) => {
@@ -631,6 +606,10 @@ async function main() {
   void connect();
   const outcome = await app.done();
   stopped = true;
+  if (prewarmTimer) clearTimeout(prewarmTimer);
+  setActiveRasterPool(null);
+  await pool?.shutdown();
+  cleanupKittyGraphics();
   const currentSocket = socket as WebSocket | null;
   currentSocket?.close();
   process.exit(outcome.exitCode);

@@ -1,15 +1,49 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createImage, drawImage, type Frame, type Image, type Rect } from "tui";
+import { deflateSync } from "node:zlib";
+import { createImage, type Image, type Rect } from "tui";
 import { extractSvgMathSymbols, type SvgMathSymbol } from "../glossary";
+import { readDiskCache, writeDiskCache } from "./disk-cache";
+import {
+  cleanupKittyGraphics,
+  drawCachedImage,
+  drawSlicedImage,
+  getKittyTransportMode,
+  probeKittyTransport,
+  setKittyTransportMode,
+  type KittyPayload,
+  type KittyTransportMode,
+} from "./kitty";
 import { getTuiPalette } from "./theme";
+import {
+  encodingForTransport,
+  JobPriority,
+  type RasterJobResult,
+  type RasterWorkerPool,
+} from "./worker-pool";
+
+export {
+  cleanupKittyGraphics,
+  drawCachedImage,
+  drawSlicedImage,
+  getKittyTransportMode,
+  probeKittyTransport,
+  setKittyTransportMode,
+  type KittyPayload,
+  type KittyTransportMode,
+};
 
 const requireEngine = createRequire(import.meta.url);
 
-// When true (Kitty PNG mode), skip retaining 20-30MB uncompressed RGBA buffers in JS caches.
+// When true (Kitty graphics mode), skip retaining 20-30MB uncompressed RGBA buffers in JS caches.
 let preferKittyPng = false;
 export function setPreferKittyPng(enabled: boolean): void {
   preferKittyPng = enabled;
+}
+
+let activePool: RasterWorkerPool | null = null;
+export function setActiveRasterPool(pool: RasterWorkerPool | null): void {
+  activePool = pool;
 }
 
 const FONT_SEARCH_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts"];
@@ -33,7 +67,6 @@ function getDejaVuFontFiles(): string[] {
 
 function makeTuiImage(rendered: { pixels: Buffer; width: number; height: number }): { image: Image; pixelBytes: number } {
   if (preferKittyPng) {
-    // Kitty f=100 transmits `png` and sets `img.sent = true`, never reading `image.pixels`.
     return { image: createImage(new Uint8Array(4), rendered.width, rendered.height), pixelBytes: 0 };
   }
   const pixels = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
@@ -98,7 +131,7 @@ function getResvg(): typeof import("@resvg/resvg-js") {
 
 export interface MathRaster {
   image: Image;
-  png: Uint8Array;
+  png: KittyPayload;
   widthEx: number;
   heightEx: number;
   symbols: SvgMathSymbol[];
@@ -156,7 +189,6 @@ function normalizeInlineViewBox(svg: string, widthEx: number, heightEx: number, 
 
 export const DISPLAY_MATH_EX_PER_ROW = 1.65;
 
-/** Pads a display SVG viewBox symmetrically to an exact target heightEx so every display equation renders at the exact same font size (constant ex/row). */
 function padDisplayViewBox(svg: string, widthEx: number, heightEx: number, exPerRow = DISPLAY_MATH_EX_PER_ROW): { svg: string; widthEx: number; heightEx: number } {
   const vb = /\bviewBox="([^"]+)"/.exec(svg);
   if (!vb) return { svg, widthEx, heightEx };
@@ -177,8 +209,26 @@ function padDisplayViewBox(svg: string, widthEx: number, heightEx: number, exPer
   return { svg: patched, widthEx: widthEx * scaleX, heightEx: targetHeightEx };
 }
 
+function encodePayloadSync(
+  rendered: { pixels: Buffer; width: number; height: number; asPng: () => Buffer },
+  encoding: "rgba" | "zlib" | "png",
+): KittyPayload {
+  if (encoding === "rgba") {
+    const data = new Uint8Array(rendered.pixels.buffer, rendered.pixels.byteOffset, rendered.pixels.byteLength);
+    return { data, encoding: "rgba", width: rendered.width, height: rendered.height };
+  }
+  if (encoding === "zlib") {
+    const z = deflateSync(rendered.pixels, { level: 1 });
+    return { data: new Uint8Array(z.buffer, z.byteOffset, z.byteLength), encoding: "zlib", width: rendered.width, height: rendered.height };
+  }
+  const png = rendered.asPng();
+  return { data: new Uint8Array(png.buffer, png.byteOffset, png.byteLength), encoding: "png", width: rendered.width, height: rendered.height };
+}
+
 /**
- * Renders LaTeX to a Kitty-graphics-ready `tui` Image via MathJax SVG + resvg (same pipeline as pi-math).
+ * Renders LaTeX to a Kitty-graphics-ready `tui` Image via MathJax SVG + resvg.
+ * When `activePool` is attached, cache misses check disk cache first and otherwise enqueue
+ * a VISIBLE worker job without blocking the UI thread (returning null until ready).
  */
 export function renderMathImage(
   latex: string,
@@ -197,12 +247,34 @@ export function renderMathImage(
     return hit;
   }
 
+  const encoding = encodingForTransport(getKittyTransportMode());
+  if (activePool) {
+    const disk = readDiskCache(`math\0${encoding}\0${key}`);
+    if (disk && typeof disk.meta.width === "number" && typeof disk.meta.height === "number") {
+      const w = disk.meta.width;
+      const h = disk.meta.height;
+      const raster: MathRaster = {
+        image: createImage(new Uint8Array(4), w, h),
+        png: { data: disk.payload, encoding, width: w, height: h },
+        widthEx: Number(disk.meta.widthEx) || 12,
+        heightEx: Number(disk.meta.heightEx) || 3,
+        symbols: Array.isArray(disk.meta.symbols) ? (disk.meta.symbols as SvgMathSymbol[]) : [],
+      };
+      cacheSet(key, raster);
+      return raster;
+    }
+    activePool.submit(
+      { kind: "math", key, latex: trimmed, display, color, maxWidthPx, encoding },
+      JobPriority.VISIBLE,
+    );
+    return null;
+  }
+
   try {
     const { adaptor, input, document } = getConverter();
     input.reset();
     const node = document.convert(trimmed, { display });
     const html = adaptor.outerHTML(node);
-    // Greedy match so nested stretchy <svg>s (\underbrace, \xrightarrow) never truncate early.
     const match = /<svg\b[\s\S]*<\/svg>/.exec(html);
     if (!match || match[0].includes('data-mml-node="merror"')) {
       cacheSet(key, null);
@@ -211,8 +283,6 @@ export function renderMathImage(
     const rawSvg = match[0].replace(/currentColor/g, color);
     const rawWidthEx = parseEx(rawSvg, "width") || 12;
     const rawHeightEx = parseEx(rawSvg, "height") || 3;
-    // Pad inline SVG viewBox to 2.15ex so short symbols match terminal x-height without shrinking glyphs;
-    // add gentle breathing room around display equations.
     const normalized = display
       ? padDisplayViewBox(rawSvg, rawWidthEx, rawHeightEx)
       : normalizeInlineViewBox(rawSvg, rawWidthEx, rawHeightEx, 2.15);
@@ -224,14 +294,9 @@ export function renderMathImage(
     });
     const rendered = resvg.render();
     const { image } = makeTuiImage(rendered);
-    const png = new Uint8Array(rendered.asPng());
-    const raster: MathRaster = {
-      image,
-      png,
-      widthEx,
-      heightEx,
-      symbols: extractSvgMathSymbols(svg),
-    };
+    const payload = encodePayloadSync(rendered, encoding);
+    const symbols = extractSvgMathSymbols(svg);
+    const raster: MathRaster = { image, png: payload, widthEx, heightEx, symbols };
     cacheSet(key, raster);
     return raster;
   } catch {
@@ -242,7 +307,7 @@ export function renderMathImage(
 
 export interface SvgRaster {
   image: Image;
-  png: Uint8Array;
+  png: KittyPayload;
   widthPx: number;
   heightPx: number;
   aspect: number;
@@ -254,8 +319,21 @@ const MAX_SVG_CACHE_BYTES = 256 * 1024 * 1024;
 const MAX_SVG_HEIGHT_PX = 5200;
 let svgCacheBytes = 0;
 
+function svgCachePut(key: string, raster: SvgRaster | null, entryBytes: number): void {
+  while (svgCache.size > 0 && (svgCache.size >= MAX_SVG_CACHE || svgCacheBytes + entryBytes > MAX_SVG_CACHE_BYTES)) {
+    const oldestKey = svgCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const old = svgCache.get(oldestKey)!;
+    svgCache.delete(oldestKey);
+    svgCacheBytes = Math.max(0, svgCacheBytes - old.bytes);
+  }
+  svgCache.set(key, { raster, bytes: entryBytes });
+  svgCacheBytes += entryBytes;
+}
+
 /**
  * Rasterizes an arbitrary self-contained SVG string into a transparent-background Kitty-graphics `tui` Image via resvg.
+ * Checks memory cache -> disk cache -> off-thread worker pool (when active) before falling back to sync render.
  */
 export function renderSvgImage(
   rawSvg: string,
@@ -263,13 +341,44 @@ export function renderSvgImage(
 ): SvgRaster | null {
   const pal = getTuiPalette();
   const maxWidthPx = Math.max(320, Math.min(5200, Math.round(opts.maxWidthPx ?? 3750)));
-  // Check cache BEFORE running regexes over large SVG strings.
   const key = `${pal.mode}\0${maxWidthPx}\0${rawSvg}`;
   const cached = svgCache.get(key);
   if (cached !== undefined) {
     svgCache.delete(key);
     svgCache.set(key, cached);
     return cached.raster;
+  }
+
+  const encoding = encodingForTransport(getKittyTransportMode());
+  if (activePool) {
+    const disk = readDiskCache(`svg\0${encoding}\0${key}`);
+    if (disk && typeof disk.meta.width === "number" && typeof disk.meta.height === "number") {
+      const w = disk.meta.width;
+      const h = disk.meta.height;
+      const raster: SvgRaster = {
+        image: createImage(new Uint8Array(4), w, h),
+        png: { data: disk.payload, encoding, width: w, height: h },
+        widthPx: w,
+        heightPx: h,
+        aspect: Number(disk.meta.aspect) || w / Math.max(1, h),
+      };
+      svgCachePut(key, raster, disk.payload.byteLength);
+      return raster;
+    }
+    activePool.submit(
+      {
+        kind: "svg",
+        key,
+        rawSvg,
+        mode: pal.mode,
+        svgVars: pal.svgVars,
+        mutedFg: pal.mutedFg,
+        maxWidthPx,
+        encoding,
+      },
+      JobPriority.VISIBLE,
+    );
+    return null;
   }
 
   const m = /<svg\b[\s\S]*<\/svg>/i.exec(rawSvg);
@@ -285,7 +394,6 @@ export function renderSvgImage(
 
   try {
     const { Resvg } = getResvg();
-    // Clamp absurdly tall viewBoxes so an adversarial SVG cannot allocate huge RGBA buffers.
     const vbMatch = /\bviewBox="([^"]+)"/i.exec(svg);
     let fitTo: { mode: "width" | "height"; value: number } = { mode: "width", value: maxWidthPx };
     if (vbMatch) {
@@ -303,24 +411,18 @@ export function renderSvgImage(
     });
     const rendered = resvg.render();
     const { image, pixelBytes } = makeTuiImage(rendered);
-    const png = new Uint8Array(rendered.asPng());
+    const payload = encodePayloadSync(rendered, encoding);
     const raster: SvgRaster = {
       image,
-      png,
+      png: payload,
       widthPx: rendered.width,
       heightPx: rendered.height,
       aspect: rendered.width / Math.max(1, rendered.height),
     };
-    const entryBytes = pixelBytes + png.byteLength;
-    while (svgCache.size > 0 && (svgCache.size >= MAX_SVG_CACHE || svgCacheBytes + entryBytes > MAX_SVG_CACHE_BYTES)) {
-      const oldestKey = svgCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      const old = svgCache.get(oldestKey)!;
-      svgCache.delete(oldestKey);
-      svgCacheBytes = Math.max(0, svgCacheBytes - old.bytes);
+    svgCachePut(key, raster, pixelBytes + payload.data.byteLength);
+    if (preferKittyPng) {
+      writeDiskCache(`svg\0${encoding}\0${key}`, { width: rendered.width, height: rendered.height, aspect: raster.aspect }, payload.data);
     }
-    svgCache.set(key, { raster, bytes: entryBytes });
-    svgCacheBytes += entryBytes;
     return raster;
   } catch {
     if (svgCache.size < MAX_SVG_CACHE) svgCache.set(key, { raster: null, bytes: 0 });
@@ -328,65 +430,62 @@ export function renderSvgImage(
   }
 }
 
-const KITTY_CHUNK = 4096;
-// Keep terminal GPU texture footprint strictly below any terminal's Kitty quota (~128-320MB)
-// so the terminal never silently evicts earlier images behind JS's back when scrolling down & up.
-const MAX_TERMINAL_IMG_BYTES = 96 * 1024 * 1024;
-const MAX_TERMINAL_IMG_COUNT = 180;
-const terminalResident = new Map<number, { img: Image & { id: number; sent: boolean; columns: number; rows: number }; bytes: number }>();
-const kittyWireCache = new WeakMap<Image, string>();
-let terminalResidentBytes = 0;
-
-function encodeKittyPng(id: number, png: Uint8Array): string {
-  const b64 = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
-  const chunks: string[] = [];
-  for (let at = 0; at === 0 || at < b64.length; at += KITTY_CHUNK) {
-    const more = at + KITTY_CHUNK < b64.length ? 1 : 0;
-    const keys = at === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`;
-    chunks.push(`\x1b_G${keys};${b64.slice(at, at + KITTY_CHUNK)}\x1b\\`);
-  }
-  return chunks.join("");
+export function isAsyncPoolActive(): boolean {
+  return activePool !== null;
 }
 
-/**
- * Transmits an image via Kitty Graphics PNG (`f=100`, ~300x smaller than raw `f=32` RGBA),
- * managing a bounded terminal-VRAM LRU so scrolling down and back up never loses images.
- */
-export function drawCachedImage(frame: Frame, rect: Rect, image: Image, png?: Uint8Array): void {
-  const img = image as Image & { id: number; sent: boolean; columns: number; rows: number };
-  const f = frame as Frame & { graphics?: boolean; graphicsOut?: string[] };
-  if (f.graphics && f.graphicsOut && png && png.length > 0) {
-    const imgBytes = Math.max(4096, img.width * img.height * 4);
-    if (img.sent && terminalResident.has(img.id)) {
-      const entry = terminalResident.get(img.id)!;
-      terminalResident.delete(img.id);
-      terminalResident.set(img.id, entry);
-    } else {
-      while (
-        terminalResident.size > 0 &&
-        (terminalResidentBytes + imgBytes > MAX_TERMINAL_IMG_BYTES || terminalResident.size >= MAX_TERMINAL_IMG_COUNT)
-      ) {
-        const oldestKey = terminalResident.keys().next().value;
-        if (oldestKey === undefined) break;
-        const old = terminalResident.get(oldestKey)!;
-        terminalResident.delete(oldestKey);
-        terminalResidentBytes = Math.max(0, terminalResidentBytes - old.bytes);
-        old.img.sent = false;
-        old.img.columns = 0;
-        old.img.rows = 0;
-        // Uppercase d=I frees stored image data in the terminal (lowercase d=i only deletes placements).
-        f.graphicsOut.push(`\x1b_Ga=d,d=I,i=${old.img.id},q=2\x1b\\`);
-      }
-      let wire = kittyWireCache.get(image);
-      if (!wire) {
-        wire = encodeKittyPng(img.id, png);
-        kittyWireCache.set(image, wire);
-      }
-      f.graphicsOut.push(wire);
-      img.sent = true;
-      terminalResident.set(img.id, { img, bytes: imgBytes });
-      terminalResidentBytes += imgBytes;
-    }
+/** Memory-only lookup for layout estimation; never enqueues work or blocks. */
+export function peekMathImage(
+  latex: string,
+  opts: { display?: boolean; color?: string; maxWidthPx?: number } = {},
+): MathRaster | null | undefined {
+  const trimmed = latex.trim();
+  if (!trimmed) return null;
+  const display = opts.display ?? true;
+  const color = opts.color ?? getTuiPalette().mathColor;
+  const maxWidthPx = Math.max(160, Math.min(5500, Math.round(opts.maxWidthPx ?? 3000)));
+  const key = `${display ? 1 : 0}\0${color}\0${maxWidthPx}\0${trimmed}`;
+  return imageCache.get(key);
+}
+
+export function isRasterCached(kind: "math" | "svg", key: string): boolean {
+  return kind === "math" ? imageCache.has(key) : svgCache.has(key);
+}
+
+/** Deposits an off-thread worker result into the in-memory cache; returns true if newly populated. */
+export function ingestRasterResult(res: RasterJobResult): boolean {
+  if (!res.ok || !res.data || !res.width || !res.height || !res.encoding) {
+    if (res.kind === "math") cacheSet(res.key, null);
+    else if (svgCache.size < MAX_SVG_CACHE) svgCache.set(res.key, { raster: null, bytes: 0 });
+    return false;
   }
-  drawImage(frame, rect, image);
+  const payload: KittyPayload = {
+    data: res.data,
+    encoding: res.encoding,
+    width: res.width,
+    height: res.height,
+  };
+  const image = createImage(new Uint8Array(4), res.width, res.height);
+  if (res.kind === "math") {
+    cacheSet(res.key, {
+      image,
+      png: payload,
+      widthEx: res.widthEx ?? 12,
+      heightEx: res.heightEx ?? 3,
+      symbols: res.symbols ?? [],
+    });
+    return true;
+  }
+  svgCachePut(
+    res.key,
+    {
+      image,
+      png: payload,
+      widthPx: res.width,
+      heightPx: res.height,
+      aspect: res.aspect ?? res.width / Math.max(1, res.height),
+    },
+    res.data.byteLength,
+  );
+  return true;
 }

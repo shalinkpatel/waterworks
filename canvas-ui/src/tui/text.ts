@@ -8,7 +8,7 @@ import {
   type Theme,
 } from "tui";
 import type { ComponentRenderContext } from "@json-render/tui";
-import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, recordMathHit, renderMathImage } from "./math";
+import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, isAsyncPoolActive, peekMathImage, recordMathHit, renderMathImage } from "./math";
 import { DARK_PALETTE, getTuiPalette } from "./theme";
 
 export type Empty = Record<string, never>;
@@ -302,8 +302,11 @@ export function measureEquationRows(latex: string, innerCols: number): number {
   const key = `${innerCols}\0${latex}`;
   const hit = lruGet(eqRowsCache, key);
   if (hit !== undefined) return hit;
-  const raster = renderMathImage(latex, { display: true, color: getTuiPalette().mathColor, maxWidthPx: 4800 });
-  if (!raster) return 2;
+  const opts = { display: true, color: getTuiPalette().mathColor, maxWidthPx: 4800 };
+  const raster = isAsyncPoolActive() ? (peekMathImage(latex, opts) ?? null) : renderMathImage(latex, opts);
+  if (!raster) {
+    return /\\(?:frac|dfrac|sum|prod|int|underbrace|overbrace|begin\{)/.test(latex) ? 3 : 2;
+  }
   const naturalRows = Math.max(1, Math.round(raster.heightEx / DISPLAY_MATH_EX_PER_ROW));
   const naturalCols = Math.max(4, Math.ceil((raster.widthEx / raster.heightEx) * naturalRows * 2.0));
   const hScale = Math.min(1, innerCols / naturalCols);
@@ -328,7 +331,7 @@ export function estimateNodeRows(
   session?: ComponentRenderContext["session"],
 ): number {
   const np = (node.props || {}) as Record<string, unknown>;
-  const canMemo = node.props && typeof node.props === "object" && !hasStatefulChild(node);
+  const canMemo = node.props && typeof node.props === "object" && node.type !== "Equation" && !hasStatefulChild(node);
   if (canMemo) {
     const byCols = nodeRowsMemo.get(node.props);
     const cached = byCols?.get(cols);

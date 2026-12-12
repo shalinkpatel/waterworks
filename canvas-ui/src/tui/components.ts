@@ -12,8 +12,9 @@ import {
   type ComponentRenderContext,
 } from "@json-render/tui";
 import { formatNumber } from "../catalog";
-import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, recordMathHit, renderMathImage, renderSvgImage } from "./math";
+import { DISPLAY_MATH_EX_PER_ROW, drawCachedImage, drawSlicedImage, recordMathHit, renderMathImage, renderSvgImage } from "./math";
 import { getTuiPalette } from "./theme";
+import { getActiveBlockClip } from "./viewport";
 import {
   centeredRect,
   drawCardBox,
@@ -334,16 +335,35 @@ const Figure = (ctx: ComponentRenderContext) => {
   const availRows = Math.max(1, inner.y + inner.rows - row - capLines.length);
   const targetPx = inner.columns >= 80 ? 3750 : 2500;
   const raster = renderSvgImage(String(props.svg ?? ""), { maxWidthPx: targetPx });
+  const clip = getActiveBlockClip();
   if (raster && availRows >= 1) {
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
-    const imgRows = Math.min(availRows, desiredRows);
-    const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
-    const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
-    const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
-    drawCachedImage(ctx.frame, { x: xOff, y: yOff, columns: imgCols, rows: imgRows }, raster.image, raster.png);
-    row += availRows;
+    if (clip && (clip.srcRowOffset > 0 || clip.visibleRows < clip.fullHeight)) {
+      const fullImgRows = Math.max(3, Math.min(clip.fullHeight - 2, desiredRows));
+      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * fullImgRows * 2.0)));
+      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+      const imgSrcRow = Math.max(0, Math.min(fullImgRows - 1, clip.srcRowOffset));
+      const imgVisRows = Math.min(availRows, fullImgRows - imgSrcRow);
+      drawSlicedImage(
+        ctx.frame,
+        { x: xOff, y: row, columns: imgCols, rows: imgVisRows },
+        raster.image,
+        imgCols,
+        fullImgRows,
+        imgSrcRow,
+        raster.png,
+      );
+      row += imgVisRows;
+    } else {
+      const imgRows = Math.min(availRows, desiredRows);
+      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
+      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
+      const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
+      drawCachedImage(ctx.frame, { x: xOff, y: yOff, columns: imgCols, rows: imgRows }, raster.image, raster.png);
+      row += availRows;
+    }
   } else if (row < inner.y + inner.rows) {
-    text(ctx.frame, inner.x, row++, "[SVG figure]", ctx.frame.theme.muted, inner);
+    text(ctx.frame, inner.x, row++, "Rendering figure…", ctx.frame.theme.muted, inner);
   }
   for (const cl of capLines) {
     if (row >= inner.y + inner.rows) break;
