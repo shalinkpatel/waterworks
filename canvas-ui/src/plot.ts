@@ -19,7 +19,14 @@ export interface PlotSeries {
   color?: string;
   dashed?: boolean;
   axis?: "left" | "right";
+  tags?: string[];
   points: PlotPoint[];
+}
+
+export interface PlotFilterGroup {
+  id: string;
+  label: string;
+  items: Array<{ id: string; label: string }>;
 }
 
 export interface PlotRefLine {
@@ -49,12 +56,29 @@ export interface PlotProps {
   yRightMin?: number;
   yRightMax?: number;
   quadrant?: { x0: number; y0: number; label?: string };
+  filters?: PlotFilterGroup[];
   refLines?: PlotRefLine[];
   series: PlotSeries[];
   caption?: string;
   width?: number;
   height?: number;
   size?: number;
+}
+
+/** Combines manually hidden series IDs with disabled filter-group tags into one effective hidden set. */
+export function resolveHiddenSeries(
+  props: PlotProps,
+  manualHidden: ReadonlySet<string>,
+  disabledTags?: ReadonlySet<string>,
+): Set<string> {
+  const out = new Set<string>(manualHidden);
+  if (!disabledTags || disabledTags.size === 0) return out;
+  for (const s of props.series || []) {
+    if (Array.isArray(s.tags) && s.tags.some((t) => disabledTags.has(t))) {
+      out.add(s.id);
+    }
+  }
+  return out;
 }
 
 export const PLOT_PALETTE = [
@@ -121,7 +145,11 @@ export interface ComputedPlot {
   barSeriesIds: string[];
 }
 
-export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> = new Set()): ComputedPlot {
+export function computePlotLayout(
+  props: PlotProps,
+  hidden: ReadonlySet<string> = new Set(),
+  zoomQuadrant = false,
+): ComputedPlot {
   const W = props.width ?? 920;
   const H = props.height ?? 340;
   const xScale = props.xScale ?? "linear";
@@ -165,24 +193,70 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
     return [lo, hi];
   };
 
+  // When zooming strictly into the dominated quadrant (x >= x0, y >= y0), compute tight bounds
+  // from in-quadrant points plus interpolated axis crossings so curves fill 100% of the viewport.
+  const doZoom = Boolean(zoomQuadrant && props.quadrant && xScale !== "category");
+  const qxs: number[] = [];
+  const qys: number[] = [];
+  if (doZoom && props.quadrant) {
+    const qx0 = tx(props.quadrant.x0);
+    const qy0 = props.quadrant.y0;
+    for (const s of active) {
+      if ((s.axis ?? "left") !== "left") continue;
+      const pts = s.points;
+      for (let i = 0; i < pts.length; i++) {
+        const xv = tx(pts[i].x);
+        const yv = pts[i].y;
+        if (i > 0) {
+          const x0 = tx(pts[i - 1].x);
+          const y0 = pts[i - 1].y;
+          if ((x0 < qx0) !== (xv < qx0) && Math.abs(xv - x0) > 1e-12) {
+            const t = (qx0 - x0) / (xv - x0);
+            const yc = y0 + t * (yv - y0);
+            if (yc >= qy0) { qxs.push(qx0); qys.push(yc); }
+          }
+          if ((y0 < qy0) !== (yv < qy0) && Math.abs(yv - y0) > 1e-12) {
+            const t = (qy0 - y0) / (yv - y0);
+            const xc = x0 + t * (xv - x0);
+            if (xc >= qx0) { qxs.push(xc); qys.push(qy0); }
+          }
+        }
+        if (xv >= qx0 && yv >= qy0) {
+          qxs.push(xv);
+          qys.push(yv);
+        }
+      }
+    }
+    // Keep positive horizontal ceiling reference lines inside the zoomed quadrant viewport.
+    for (const rl of props.refLines || []) {
+      if (rl.axis === "y" && rl.value > qy0) qys.push(rl.value);
+    }
+  }
+
   // X range
   let xLo = 0;
   let xHi = Math.max(1, categories.length - 1);
   if (xScale !== "category") {
-    const xs: number[] = [];
-    for (const s of active) for (const p of s.points) xs.push(tx(p.x));
-    for (const rl of props.refLines || []) if (rl.axis === "x") xs.push(tx(rl.value));
-    if (props.quadrant) xs.push(tx(props.quadrant.x0));
-    const [dLo, dHi] = minMax(xs, 0, 1);
-    xLo = props.xMin !== undefined ? tx(props.xMin) : dLo;
-    xHi = props.xMax !== undefined ? tx(props.xMax) : dHi;
-    if (xHi <= xLo) {
-      xLo -= 0.5;
-      xHi += 0.5;
+    if (doZoom && props.quadrant && qxs.length > 0) {
+      xLo = tx(props.quadrant.x0);
+      const [, maxX] = minMax(qxs, xLo, xLo + 1);
+      xHi = maxX > xLo ? maxX + (maxX - xLo) * 0.06 : xLo + 1;
     } else {
-      const pad = (xHi - xLo) * 0.05;
-      if (props.xMin === undefined) xLo -= pad;
-      if (props.xMax === undefined) xHi += pad;
+      const xs: number[] = [];
+      for (const s of active) for (const p of s.points) xs.push(tx(p.x));
+      for (const rl of props.refLines || []) if (rl.axis === "x") xs.push(tx(rl.value));
+      if (props.quadrant) xs.push(tx(props.quadrant.x0));
+      const [dLo, dHi] = minMax(xs, 0, 1);
+      xLo = props.xMin !== undefined ? tx(props.xMin) : dLo;
+      xHi = props.xMax !== undefined ? tx(props.xMax) : dHi;
+      if (xHi <= xLo) {
+        xLo -= 0.5;
+        xHi += 0.5;
+      } else {
+        const pad = (xHi - xLo) * 0.05;
+        if (props.xMin === undefined) xLo -= pad;
+        if (props.xMax === undefined) xHi += pad;
+      }
     }
   }
 
@@ -197,6 +271,12 @@ export function computePlotLayout(props: PlotProps, hidden: ReadonlySet<string> 
 
   // Y left & right ranges
   const calcY = (axis: "left" | "right", fixedMin?: number, fixedMax?: number) => {
+    if (axis === "left" && doZoom && props.quadrant && qys.length > 0) {
+      const lo = props.quadrant.y0;
+      const [, maxY] = minMax(qys, lo, lo + 1);
+      const hi = maxY > lo ? maxY + (maxY - lo) * 0.14 : lo + 1;
+      return [lo, hi] as const;
+    }
     const ys: number[] = [];
     let hasBar = false;
     for (const s of active) {
@@ -327,15 +407,17 @@ function esc(s: string): string {
 /** Pure SVG string renderer for TUI Kitty-graphics rasterization (transparent background). */
 export function renderPlotSvg(
   props: PlotProps,
-  opts?: { hidden?: ReadonlySet<string>; omitLegend?: boolean },
+  opts?: { hidden?: ReadonlySet<string>; omitLegend?: boolean; zoomQuadrant?: boolean },
 ): string {
   const hidden = opts?.hidden;
   const omitLegend = Boolean(opts?.omitLegend);
-  const lay = computePlotLayout(props, hidden);
+  const zoomQuadrant = Boolean(opts?.zoomQuadrant);
+  const lay = computePlotLayout(props, hidden, zoomQuadrant);
   const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
   const svgH = omitLegend ? H : H + 28;
   const out: string[] = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${svgH}" font-family="DejaVu Sans, sans-serif">`);
+  out.push(`<defs><clipPath id="ww-pclip"><rect x="${L}" y="${T}" width="${R - L}" height="${B - T}"/></clipPath></defs>`);
 
   // Optional shaded quadrant
   if (props.quadrant) {
@@ -362,16 +444,18 @@ export function renderPlotSvg(
   out.push(`<line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="var(--svg-axis)" stroke-width="1.2"/>`);
   out.push(`<line x1="${L}" y1="${T}" x2="${L}" y2="${B}" stroke="var(--svg-axis)" stroke-width="1.2"/>`);
 
-  // Reference lines
+  // Reference lines (skip lines outside viewport when zoomed)
   for (const rl of props.refLines || []) {
     const col = rl.color || "var(--amber)";
     const dash = rl.dashed !== false ? ' stroke-dasharray="5,4"' : "";
     if (rl.axis === "x") {
       const px = sx(rl.value);
+      if (px < L - 1 || px > R + 1) continue;
       out.push(`<line x1="${px.toFixed(1)}" y1="${T}" x2="${px.toFixed(1)}" y2="${B}" stroke="${col}" stroke-width="1.4"${dash}/>`);
       if (rl.label) out.push(`<text x="${(px - 6).toFixed(1)}" y="${B - 8}" text-anchor="end" font-size="11" font-weight="600" fill="${col}">${esc(rl.label)}</text>`);
     } else {
       const py = sy(rl.value, "left");
+      if (py < T - 1 || py > B + 1) continue;
       out.push(`<line x1="${L}" y1="${py.toFixed(1)}" x2="${R}" y2="${py.toFixed(1)}" stroke="${col}" stroke-width="1.2"${dash}/>`);
       if (rl.label) out.push(`<text x="${(R - 6).toFixed(1)}" y="${(py - 5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${col}">${esc(rl.label)}</text>`);
     }
@@ -392,7 +476,8 @@ export function renderPlotSvg(
   const placedLabels = new Map<string, PlacedLabel>();
   placedIdx.forEach((pl, i) => placedLabels.set(labelItems[i].key, pl));
 
-  // Series
+  // Series (clipped cleanly to plot box so quadrant-zoom never spills outside axes)
+  out.push(`<g clip-path="url(#ww-pclip)">`);
   const nBars = Math.max(1, barSeriesIds.length);
   const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
   const barW = Math.min(44, (catStep * 0.68) / nBars);
@@ -438,6 +523,7 @@ export function renderPlotSvg(
       }
     }
   });
+  out.push(`</g>`);
 
   // Axis labels
   if (props.xLabel) {

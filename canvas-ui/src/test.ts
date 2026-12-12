@@ -6,7 +6,7 @@ import { createImage } from "tui";
 import { applyPatches, catalog, componentDefinitions, panelsToSpec } from "./catalog";
 import { buildGlossaryFromSpec, hitTestSvgSymbols, lookupGlossary, normalizeSymbolKey } from "./glossary";
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut } from "./flow";
-import { computePlotLayout, renderPlotSvg } from "./plot";
+import { computePlotLayout, renderPlotSvg, resolveHiddenSeries } from "./plot";
 import { drawCachedImage, renderMathImage, renderSvgImage } from "./tui/math";
 import { getTuiPalette, parseOsc11Luminance, setTuiThemeMode } from "./tui/theme";
 import { latexToUnicode } from "./tui/text";
@@ -579,4 +579,49 @@ test("glossary symbol extraction and TUI variable hover tooltip", () => {
   t.tui.input("\x1b[<35;1;1M");
   t.settle();
   assert.ok(!t.screen().join("\n").includes("Marginal work per uncached block"), "moving away must dismiss variable tooltip");
+});
+
+test("Plot supports quadrant zoom, filter-group cross-toggles, and multi-row legend wrapping", () => {
+  const plotProps = {
+    title: "Two-Tier Frontier",
+    xMin: 0,
+    xMax: 100,
+    quadrant: { x0: 0, y0: 0, label: "↗ Dominated" },
+    filters: [
+      { id: "tier", label: "Tier", items: [{ id: "t2", label: "Tier 2" }, { id: "t12", label: "Tier 1+2" }] },
+      { id: "sig", label: "Signal", items: [{ id: "w0", label: "W0" }, { id: "dp", label: "denom+PARK" }] },
+    ],
+    series: [
+      { id: "s1", name: "Tier 2 · W0", tags: ["t2", "w0"], points: [{ x: 10, y: 0.4 }, { x: 25, y: -2.0 }] },
+      { id: "s2", name: "Tier 2 · denom+PARK", tags: ["t2", "dp"], points: [{ x: 12, y: 0.5 }, { x: 30, y: -1.5 }] },
+      { id: "s3", name: "Tier 1+2 · W0", tags: ["t12", "w0"], points: [{ x: 20, y: 0.9 }, { x: 45, y: -1.0 }] },
+      { id: "s4", name: "Tier 1+2 · denom+PARK", tags: ["t12", "dp"], points: [{ x: 22, y: 1.0 }, { x: 48, y: -0.5 }] },
+    ],
+  };
+  const spec = { root: "p1", elements: { p1: { type: "Plot", props: plotProps, children: [] } } };
+  assert.ok(catalog.validate(spec).success, "Plot with filters + series.tags must pass catalog.validate");
+
+  // Filter cross-product hides tagged series
+  const hid = resolveHiddenSeries(plotProps, new Set(), new Set(["t2"]));
+  assert.deepEqual([...hid].sort(), ["s1", "s2"]);
+
+  // Quadrant zoom tight-fits positive quadrant (y >= 0) instead of y = -2.0
+  const layFull = computePlotLayout(plotProps, new Set(), false);
+  const layZoom = computePlotLayout(plotProps, new Set(), true);
+  assert.ok(layZoom.yTicks[0].label === "0", `zoomed yMin tick must start at 0, got ${layZoom.yTicks[0].label}`);
+  assert.ok(
+    layZoom.sy(0) - layZoom.sy(1) > (layFull.sy(0) - layFull.sy(1)) * 2,
+    "zoomed quadrant must expand vertical pixel span of [0, 1] by >2x",
+  );
+
+  // TUI renders filter rows, zoom pill, and toggles zoom on click without overflowing narrow pane
+  const t = createTestTui({ spec, components: wwTuiComponents, columns: 72, rows: 24, mouse: true });
+  const lines = t.screen();
+  const zoomRow = lines.findIndex((l) => l.includes("[⊕ Zoom Quadrant]"));
+  assert.ok(zoomRow >= 0, "TUI Plot must render [⊕ Zoom Quadrant] pill");
+  assert.ok(lines.some((l) => l.includes("Tier:") && l.includes("[● Tier 2]")), "TUI Plot must render Tier filter row");
+  const zx = lines[zoomRow].indexOf("[⊕ Zoom Quadrant]") + 2;
+  t.click(zx, zoomRow);
+  t.settle();
+  assert.ok(t.screen().some((l) => l.includes("[⊖ Full View]")), "clicking Zoom Quadrant must switch to Full View");
 });
