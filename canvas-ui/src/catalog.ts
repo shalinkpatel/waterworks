@@ -203,6 +203,11 @@ const customComponentDefinitions = {
       yRightMin: z.number().optional(),
       yRightMax: z.number().optional(),
       quadrant: z.object({ x0: z.number(), y0: z.number(), label: z.string().optional() }).optional(),
+      filters: z.array(z.object({
+        id: z.string(),
+        label: z.string(),
+        items: z.array(z.object({ id: z.string(), label: z.string() })),
+      })).optional(),
       refLines: z.array(z.object({
         axis: z.enum(["x", "y"]),
         value: z.number(),
@@ -217,6 +222,7 @@ const customComponentDefinitions = {
         color: z.string().optional(),
         dashed: z.boolean().optional(),
         axis: z.enum(["left", "right"]).optional(),
+        tags: z.array(z.string()).optional(),
         points: z.array(z.object({
           x: z.union([z.number(), z.string()]),
           y: z.number(),

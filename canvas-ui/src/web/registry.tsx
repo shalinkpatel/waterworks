@@ -37,7 +37,7 @@ import {
   type SvgMathSymbol,
 } from "../glossary";
 import { buildHyperedgeGadget, evaluatePartition, solveExactMinCut, type FlowGraphProps } from "../flow";
-import { computePlotLayout, placePlotLabels, seriesColor, type PlotProps } from "../plot";
+import { computePlotLayout, placePlotLabels, resolveHiddenSeries, seriesColor, type PlotProps } from "../plot";
 
 // Real MathJax v3 SVG typesetting (self-contained TeX vector glyphs, zero external fonts/CDN).
 const mjAdaptor = liteAdaptor();
@@ -1024,11 +1024,19 @@ export const webRegistry: ComponentRegistry = {
   Plot({ element }: P<any>) {
     const props = (element.props || {}) as PlotProps;
     const allSeries = props.series || [];
-    const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+    const [manualHidden, setManualHidden] = useState<Set<string>>(() => new Set());
+    const [disabledTags, setDisabledTags] = useState<Set<string>>(() => new Set());
+    const [zoomQuadrant, setZoomQuadrant] = useState<boolean>(false);
     const [tip, setTip] = useState<{ xPct: number; yPct: number; head: string; body: string; color: string } | null>(null);
+    const clipId = useMemo(() => `ww-pc-${Math.random().toString(36).slice(2, 9)}`, []);
+
+    const hidden = useMemo(
+      () => resolveHiddenSeries(props, manualHidden, disabledTags),
+      [props, manualHidden, disabledTags],
+    );
 
     const toggleSeries = (id: string) => {
-      setHidden((prev) => {
+      setManualHidden((prev) => {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
         else next.add(id);
@@ -1037,8 +1045,19 @@ export const webRegistry: ComponentRegistry = {
       setTip(null);
     };
 
+    const toggleTag = (tagId: string) => {
+      setDisabledTags((prev) => {
+        const next = new Set(prev);
+        if (next.has(tagId)) next.delete(tagId);
+        else next.add(tagId);
+        if (resolveHiddenSeries(props, manualHidden, next).size >= allSeries.length) return prev;
+        return next;
+      });
+      setTip(null);
+    };
+
     const { lay, placedLabels } = useMemo(() => {
-      const computed = computePlotLayout(props, hidden);
+      const computed = computePlotLayout(props, hidden, zoomQuadrant);
       const labelItems: Array<{ key: string; cx: number; cy: number; text: string }> = [];
       for (const s of allSeries) {
         if (hidden.has(s.id)) continue;
@@ -1053,7 +1072,7 @@ export const webRegistry: ComponentRegistry = {
       const labels = new Map<string, { x: number; y: number; anchor: "start" | "end"; text: string }>();
       placedIdx.forEach((pl, i) => labels.set(labelItems[i].key, pl));
       return { lay: computed, placedLabels: labels };
-    }, [props, hidden, allSeries]);
+    }, [props, hidden, zoomQuadrant, allSeries]);
     const { W, H, L, R, T, B, sx, sy, barSeriesIds } = lay;
     const nBars = Math.max(1, barSeriesIds.length);
     const catStep = lay.categories.length > 0 ? (R - L) / lay.categories.length : 60;
@@ -1068,7 +1087,30 @@ export const webRegistry: ComponentRegistry = {
           </div>
         ) : null}
         {props.subtitle ? <p className="ww-card-sub">{renderInlineMarkdown(String(props.subtitle))}</p> : null}
-        {allSeries.length > 1 ? (
+        {Array.isArray(props.filters) && props.filters.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 4 }}>
+            {props.filters.map((fg) => (
+              <div key={fg.id} className="ww-plot-legend" role="group" aria-label={fg.label} style={{ alignItems: "center" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--ww-muted)", marginRight: 2 }}>{fg.label}:</span>
+                {fg.items.map((it) => {
+                  const isOff = disabledTags.has(it.id);
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      className={`ww-plot-pill${isOff ? " is-hidden" : ""}`}
+                      aria-pressed={!isOff}
+                      onClick={() => toggleTag(it.id)}
+                    >
+                      <span>{isOff ? "○" : "●"} {it.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {allSeries.length > 1 || props.quadrant ? (
           <div className="ww-plot-legend" role="group" aria-label="Toggle series">
             {allSeries.map((s, si) => {
               const isHidden = hidden.has(s.id);
@@ -1087,10 +1129,25 @@ export const webRegistry: ComponentRegistry = {
                 </button>
               );
             })}
+            {props.quadrant ? (
+              <button
+                type="button"
+                className="ww-plot-pill"
+                aria-pressed={zoomQuadrant}
+                style={zoomQuadrant ? { borderColor: "var(--ww-accent)", background: "var(--ww-accent-bg)", color: "var(--ww-accent-text)" } : undefined}
+                onClick={() => { setZoomQuadrant((z) => !z); setTip(null); }}
+                title="Zoom strictly into the positive strict-dominance quadrant"
+              >
+                <span>{zoomQuadrant ? "⊖ Full View" : "⊕ Zoom Quadrant"}</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
         <div className="ww-plot-svg-wrap" onMouseLeave={() => setTip(null)}>
           <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={props.title || "Interactive Plot"}>
+            <defs>
+              <clipPath id={clipId}><rect x={L} y={T} width={Math.max(0, R - L)} height={Math.max(0, B - T)} /></clipPath>
+            </defs>
             {props.quadrant ? (() => {
               const qx = Math.max(L, Math.min(R, sx(props.quadrant.x0)));
               const qy = Math.max(T, Math.min(B, sy(props.quadrant.y0, "left")));
@@ -1129,6 +1186,7 @@ export const webRegistry: ComponentRegistry = {
               const dash = rl.dashed !== false ? "5 4" : undefined;
               if (rl.axis === "x") {
                 const px = sx(rl.value);
+                if (px < L - 1 || px > R + 1) return null;
                 return (
                   <g key={`rl${i}`}>
                     <line x1={px} y1={T} x2={px} y2={B} stroke={col} strokeWidth={1.4} strokeDasharray={dash} />
@@ -1137,6 +1195,7 @@ export const webRegistry: ComponentRegistry = {
                 );
               }
               const py = sy(rl.value, "left");
+              if (py < T - 1 || py > B + 1) return null;
               return (
                 <g key={`rl${i}`}>
                   <line x1={L} y1={py} x2={R} y2={py} stroke={col} strokeWidth={1.2} strokeDasharray={dash} />
@@ -1145,6 +1204,7 @@ export const webRegistry: ComponentRegistry = {
               );
             })}
 
+            <g clipPath={`url(#${clipId})`}>
             {allSeries.map((s, si) => {
               if (hidden.has(s.id)) return null;
               const col = seriesColor(s, si, false);
@@ -1216,6 +1276,7 @@ export const webRegistry: ComponentRegistry = {
                 </g>
               );
             })}
+            </g>
 
             {props.xLabel ? (
               <text x={(L + R) / 2} y={H - 8} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="var(--svg-sub)">{props.xLabel}</text>

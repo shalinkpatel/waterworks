@@ -13,7 +13,7 @@ import {
 import type { ComponentRenderContext } from "@json-render/tui";
 import { formatNumber } from "../catalog";
 import { buildHyperedgeGadget, renderFlowGraphSvg, solveExactMinCut, type FlowGraphProps } from "../flow";
-import { computePlotLayout, renderPlotSvg, seriesColor, type ComputedPlot, type PlotProps } from "../plot";
+import { computePlotLayout, renderPlotSvg, resolveHiddenSeries, seriesColor, type ComputedPlot, type PlotProps } from "../plot";
 import { drawCachedImage, renderSvgImage, type SvgRaster } from "./math";
 import { getTuiPalette } from "./theme";
 import {
@@ -156,52 +156,119 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
   }),
   api: () => ({}),
   slots: (slot, Root) => {
-    const getHidden = (props: PlotTuiProps): Set<string> => {
+    const getManualHidden = (props: PlotTuiProps): Set<string> => {
       const saved = props.session.getValue(props.stateKey);
       return Array.isArray(saved) ? new Set(saved.map(String)) : new Set();
     };
+    const getDisabledTags = (props: PlotTuiProps): Set<string> => {
+      const saved = props.session.getValue(`${props.stateKey}__tags`);
+      return Array.isArray(saved) ? new Set(saved.map(String)) : new Set();
+    };
+    const getZoomQuadrant = (props: PlotTuiProps): boolean =>
+      Boolean(props.session.getValue(`${props.stateKey}__zoom`));
 
-    const getLayout = (props: PlotTuiProps, state: PlotTuiState, hidden: Set<string>): ComputedPlot => {
-      const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
+    const getLayout = (
+      props: PlotTuiProps,
+      state: PlotTuiState,
+      hidden: Set<string>,
+      zoomQuadrant: boolean,
+    ): ComputedPlot => {
+      const hiddenSig = `${zoomQuadrant ? "Z|" : ""}${hidden.size === 0 ? "" : [...hidden].sort().join(",")}`;
       if (state.lay && state.layoutSpecRef === props.specPropsRef && state.layoutHiddenSig === hiddenSig) {
         return state.lay;
       }
-      const lay = computePlotLayout(props.plotProps, hidden);
+      const lay = computePlotLayout(props.plotProps, hidden, zoomQuadrant);
       state.lay = lay;
       state.layoutSpecRef = props.specPropsRef;
       state.layoutHiddenSig = hiddenSig;
       return lay;
     };
 
-    const computeLegendPills = (props: PlotProps, hidden: Set<string>, x0: number, y0: number, maxW: number) => {
-      const pills: Array<{ id: string; label: string; color: `#${string}`; x: number; y: number; w: number; isReset?: boolean }> = [];
-      let cx = x0;
+    const computeLegendPills = (
+      props: PlotProps,
+      hidden: Set<string>,
+      disabledTags: Set<string>,
+      zoomQuadrant: boolean,
+      hasAnyReset: boolean,
+      x0: number,
+      y0: number,
+      maxW: number,
+    ) => {
+      const pills: Array<{
+        id: string;
+        label: string;
+        color: `#${string}`;
+        x: number;
+        y: number;
+        w: number;
+        kind: "series" | "filter" | "zoom" | "reset";
+      }> = [];
+      const rowLabels: Array<{ x: number; y: number; text: string }> = [];
       let cy = y0;
+      const pal = getTuiPalette();
+
+      for (const fg of props.filters || []) {
+        const prefix = `${fg.label}: `;
+        rowLabels.push({ x: x0, y: cy, text: prefix });
+        let cx = x0 + prefix.length;
+        for (const it of fg.items) {
+          const isOff = disabledTags.has(it.id);
+          const label = `${isOff ? "○" : "●"} ${it.label}`;
+          const w = label.length + 2;
+          if (cx > x0 + prefix.length && cx + w > x0 + maxW) {
+            cx = x0 + prefix.length;
+            cy += 1;
+          }
+          pills.push({ id: it.id, label, color: pal.accentFg, x: cx, y: cy, w, kind: "filter" });
+          cx += w + 1;
+        }
+        cy += 1;
+      }
+
+      let cx = x0;
       props.series.forEach((s, si) => {
         const isHid = hidden.has(s.id);
         const label = `${isHid ? "○" : "●"} ${s.name}`;
         const w = label.length + 2;
-        if (cx > x0 && cx + w > x0 + maxW && cy === y0) {
+        if (cx > x0 && cx + w > x0 + maxW) {
           cx = x0;
           cy += 1;
         }
-        pills.push({ id: s.id, label, color: resolveColorHex(seriesColor(s, si, true)), x: cx, y: cy, w });
+        pills.push({ id: s.id, label, color: resolveColorHex(seriesColor(s, si, true)), x: cx, y: cy, w, kind: "series" });
         cx += w + 1;
       });
-      if (hidden.size > 0) {
-        const label = "Reset";
+      if (props.quadrant) {
+        const label = zoomQuadrant ? "⊖ Full View" : "⊕ Zoom Quadrant";
         const w = label.length + 2;
-        if (cx + w > x0 + maxW && cy === y0) {
+        if (cx > x0 && cx + w > x0 + maxW) {
           cx = x0;
           cy += 1;
         }
-        pills.push({ id: "__reset", label, color: getTuiPalette().mutedFg, x: cx, y: cy, w, isReset: true });
+        pills.push({ id: "__zoom", label, color: pal.amberFg, x: cx, y: cy, w, kind: "zoom" });
+        cx += w + 1;
       }
-      const rowsUsed = pills.length > 0 ? pills[pills.length - 1].y - y0 + 1 : 0;
-      return { pills, rowsUsed };
+      if (hasAnyReset) {
+        const label = "Reset";
+        const w = label.length + 2;
+        if (cx > x0 && cx + w > x0 + maxW) {
+          cx = x0;
+          cy += 1;
+        }
+        pills.push({ id: "__reset", label, color: pal.mutedFg, x: cx, y: cy, w, kind: "reset" });
+      }
+      const rowsUsed = pills.length > 0 ? Math.max(...pills.map((p) => p.y)) - y0 + 1 : 0;
+      return { pills, rowLabels, rowsUsed };
     };
 
-    const computeGeometry = (rect: Rect, props: PlotTuiProps, state: PlotTuiState, hidden: Set<string>) => {
+    const computeGeometry = (
+      rect: Rect,
+      props: PlotTuiProps,
+      state: PlotTuiState,
+      hidden: Set<string>,
+      disabledTags: Set<string>,
+      zoomQuadrant: boolean,
+      hasAnyReset: boolean,
+    ) => {
       const pp = props.plotProps;
       const inner = inset(rect, [1, 2]);
       let row = inner.y;
@@ -209,10 +276,10 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         ? wrapInlineMathLine(stripMd(pp.subtitle), inner.columns)
         : [];
       row += subLines.length;
-      const hasLegend = pp.series.length > 1;
+      const hasLegend = pp.series.length > 1 || Boolean(pp.quadrant) || Boolean(pp.filters?.length);
       const legend = hasLegend
-        ? computeLegendPills(pp, hidden, inner.x, row, inner.columns)
-        : { pills: [], rowsUsed: 0 };
+        ? computeLegendPills(pp, hidden, disabledTags, zoomQuadrant, hasAnyReset, inner.x, row, inner.columns)
+        : { pills: [], rowLabels: [], rowsUsed: 0 };
       const legendY = row;
       row += legend.rowsUsed;
       const capLines = typeof pp.caption === "string" && pp.caption
@@ -220,7 +287,7 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
         : [];
       const footerRows = Math.max(1, capLines.length);
       const availRows = Math.max(1, inner.y + inner.rows - row - footerRows);
-      const lay = getLayout(props, state, hidden);
+      const lay = getLayout(props, state, hidden, zoomQuadrant);
       const svgH = hasLegend ? lay.H : lay.H + 28;
       const aspect = lay.W / Math.max(1, svgH);
       const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, aspect * 2.0)));
@@ -236,11 +303,15 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
     const draw = (part: Part<PlotTuiState, Empty, PlotTuiProps>) => {
       const { frame, rect, props, state } = part;
       const pp = props.plotProps;
-      const hidden = getHidden(props);
+      const manualHidden = getManualHidden(props);
+      const disabledTags = getDisabledTags(props);
+      const zoomQuadrant = getZoomQuadrant(props);
+      const hidden = resolveHiddenSeries(pp, manualHidden, disabledTags);
+      const hasAnyReset = manualHidden.size > 0 || disabledTags.size > 0;
       const inner = drawCardBox(frame, rect, pp.title, pp.tag);
       if (inner.rows <= 0 || inner.columns <= 0) return;
 
-      const geo = computeGeometry(rect, props, state, hidden);
+      const geo = computeGeometry(rect, props, state, hidden, disabledTags, zoomQuadrant, hasAnyReset);
       let row = inner.y;
       for (const sl of geo.subLines) {
         if (row >= inner.y + inner.rows) break;
@@ -251,24 +322,34 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       const tip = pal.tooltip;
 
       if (geo.hasLegend) {
+        for (const rl of geo.legend.rowLabels) {
+          if (rl.y >= inner.y + inner.rows) break;
+          text(frame, rl.x, rl.y, rl.text, frame.theme.muted, inner);
+        }
         for (const pill of geo.legend.pills) {
           if (pill.y >= inner.y + inner.rows) break;
-          const isHid = !pill.isReset && hidden.has(pill.id);
-          const style: StyleInput = pill.isReset
-            ? { fg: pal.amberFg, bg: tip.resetBg, bold: true }
-            : isHid
-              ? { fg: pal.faintFg, dim: true }
-              : { fg: pill.color, bold: true };
+          const isHid =
+            (pill.kind === "series" && hidden.has(pill.id)) ||
+            (pill.kind === "filter" && disabledTags.has(pill.id));
+          const style: StyleInput =
+            pill.kind === "reset"
+              ? { fg: pal.amberFg, bg: tip.resetBg, bold: true }
+              : pill.kind === "zoom"
+                ? zoomQuadrant
+                  ? { fg: pal.bar.btnActiveFg, bg: pal.bar.btnActiveBg, bold: true }
+                  : { fg: pal.amberFg, bg: tip.resetBg, bold: true }
+                : isHid
+                  ? { fg: pal.faintFg, dim: true }
+                  : { fg: pill.color, bold: true };
           text(frame, pill.x, pill.y, `[${pill.label}]`, style, inner);
         }
       }
 
-      // Key raster cache by raw spec element props identity + hidden set + targetPx + theme mode so live patches and theme flips always redraw while 60fps hover skips SVG generation!
       const targetPx = inner.columns >= 80 ? 3750 : 2500;
       const hiddenSig = hidden.size === 0 ? "" : [...hidden].sort().join(",");
-      const rKey = `${pal.mode}|${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
+      const rKey = `${pal.mode}|${zoomQuadrant ? 1 : 0}|${hiddenSig}|${geo.hasLegend ? 1 : 0}|${targetPx}`;
       if (state.specRef !== props.specPropsRef || state.rasterKey !== rKey || !state.raster) {
-        const svg = renderPlotSvg(pp, { hidden, omitLegend: geo.hasLegend });
+        const svg = renderPlotSvg(pp, { hidden, omitLegend: geo.hasLegend, zoomQuadrant });
         state.raster = renderSvgImage(svg, { maxWidthPx: targetPx });
         state.specRef = props.specPropsRef;
         state.rasterKey = rKey;
@@ -359,18 +440,35 @@ const plotPrimitive = definePrimitive<PlotTuiState, Empty, PlotTuiProps, PlotTui
       if (!m) return false;
       const { props, rect, state } = part;
       const pp = props.plotProps;
-      const hidden = getHidden(props);
-      const geo = computeGeometry(rect, props, state, hidden);
+      const manualHidden = getManualHidden(props);
+      const disabledTags = getDisabledTags(props);
+      const zoomQuadrant = getZoomQuadrant(props);
+      const hidden = resolveHiddenSeries(pp, manualHidden, disabledTags);
+      const hasAnyReset = manualHidden.size > 0 || disabledTags.size > 0;
+      const geo = computeGeometry(rect, props, state, hidden, disabledTags, zoomQuadrant, hasAnyReset);
 
       if (m.action === "press" && m.button === "left" && geo.hasLegend) {
         for (const pill of geo.legend.pills) {
           if (m.y === pill.y && m.x >= pill.x && m.x < pill.x + pill.w) {
-            if (pill.isReset) {
+            if (pill.kind === "reset") {
               props.session.setValue(props.stateKey, []);
-            } else {
-              const next = new Set(hidden);
+              props.session.setValue(`${props.stateKey}__tags`, []);
+            } else if (pill.kind === "zoom") {
+              props.session.setValue(`${props.stateKey}__zoom`, !zoomQuadrant);
+            } else if (pill.kind === "filter") {
+              const next = new Set(disabledTags);
               if (next.has(pill.id)) next.delete(pill.id);
-              else if (next.size + 1 < pp.series.length) next.add(pill.id);
+              else next.add(pill.id);
+              const eff = resolveHiddenSeries(pp, manualHidden, next);
+              if (eff.size < pp.series.length) {
+                props.session.setValue(`${props.stateKey}__tags`, [...next]);
+              }
+            } else {
+              const next = new Set(manualHidden);
+              if (next.has(pill.id)) next.delete(pill.id);
+              else if (resolveHiddenSeries(pp, new Set([...next, pill.id]), disabledTags).size < pp.series.length) {
+                next.add(pill.id);
+              }
               props.session.setValue(props.stateKey, [...next]);
             }
             state.hover = null;

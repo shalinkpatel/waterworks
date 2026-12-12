@@ -404,9 +404,21 @@ function computeNodeRows(
       const imgRows = Math.max(3, Math.min(44, Math.round(effInnerCols / (asp * 2.0))));
       const subRows = typeof np.subtitle === "string" && np.subtitle ? wrapInlineMathLine(np.subtitle, effInnerCols).length : 0;
       let legendRows = 0;
-      if (node.type === "Plot" && Array.isArray(np.series) && np.series.length > 1) {
-        const totalW = (np.series as Array<{ name?: string }>).reduce((n, s) => n + String(s.name ?? "").length + 5, 0);
-        legendRows = totalW > effInnerCols ? 2 : 1;
+      if (node.type === "Plot" && Array.isArray(np.series) && (np.series.length > 1 || Boolean(np.quadrant))) {
+        const filters = Array.isArray(np.filters) ? (np.filters as Array<{ label?: string; items?: Array<{ label?: string }> }>) : [];
+        let rowsCount = filters.length;
+        let cx = 0;
+        let legLines = 1;
+        for (const s of np.series as Array<{ name?: string }>) {
+          const w = String(s.name ?? "").length + 5;
+          if (cx > 0 && cx + w > effInnerCols) { legLines += 1; cx = 0; }
+          cx += w + 1;
+        }
+        if (np.quadrant) {
+          const zw = 18;
+          if (cx > 0 && cx + zw > effInnerCols) legLines += 1;
+        }
+        legendRows = rowsCount + legLines;
       }
       const capRows = typeof np.caption === "string" && np.caption
         ? wrapInlineMathLine(np.caption, effInnerCols).length
