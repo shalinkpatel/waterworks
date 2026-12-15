@@ -1,5 +1,7 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { deflateSync } from "node:zlib";
 import { createImage, type Image, type Rect } from "tui";
 import { extractSvgMathSymbols, type SvgMathSymbol } from "../glossary";
@@ -34,6 +36,28 @@ export {
 };
 
 const requireEngine = createRequire(import.meta.url);
+
+// Reclaim native Rust Pixmaps from `@resvg/resvg-js` on the sync fallback path too.
+let triggerGc: (() => void) | null = null;
+try {
+  v8.setFlagsFromString("--expose_gc");
+  triggerGc = vm.runInNewContext("gc") as () => void;
+} catch {}
+const NATIVE_GC_THRESHOLD_BYTES = 48 * 1024 * 1024;
+let nativeBytesSinceGc = 0;
+let gcScheduled = false;
+function noteNativeAllocation(bytes: number): void {
+  if (!triggerGc) return;
+  nativeBytesSinceGc += bytes;
+  if (nativeBytesSinceGc >= NATIVE_GC_THRESHOLD_BYTES && !gcScheduled) {
+    nativeBytesSinceGc = 0;
+    gcScheduled = true;
+    setImmediate(() => {
+      gcScheduled = false;
+      try { triggerGc?.(); } catch {}
+    });
+  }
+}
 
 // When true (Kitty graphics mode), skip retaining 20-30MB uncompressed RGBA buffers in JS caches.
 let preferKittyPng = false;
@@ -295,6 +319,7 @@ export function renderMathImage(
     const rendered = resvg.render();
     const { image } = makeTuiImage(rendered);
     const payload = encodePayloadSync(rendered, encoding);
+    noteNativeAllocation(rendered.width * rendered.height * 8);
     const symbols = extractSvgMathSymbols(svg);
     const raster: MathRaster = { image, png: payload, widthEx, heightEx, symbols };
     cacheSet(key, raster);
@@ -412,6 +437,7 @@ export function renderSvgImage(
     const rendered = resvg.render();
     const { image, pixelBytes } = makeTuiImage(rendered);
     const payload = encodePayloadSync(rendered, encoding);
+    noteNativeAllocation(rendered.width * rendered.height * 8);
     const raster: SvgRaster = {
       image,
       png: payload,
