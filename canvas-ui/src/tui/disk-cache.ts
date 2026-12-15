@@ -14,7 +14,8 @@ export interface DiskCacheEntry {
 
 let cacheDirOverride: string | null = null;
 let dirReady = false;
-let writesSincePrune = 0;
+let writesSincePrune = 31; // Prune on first write per worker so short sessions still stay bounded.
+let bytesSincePrune = 0;
 
 export function getDiskCacheDir(): string {
   return cacheDirOverride ?? join(homedir(), ".cache", "ww", "rasters");
@@ -54,20 +55,26 @@ export function readDiskCache(key: string): DiskCacheEntry | null {
 }
 
 export function writeDiskCache(key: string, meta: Record<string, unknown>, payload: Uint8Array): void {
+  let tmp = "";
   try {
     const path = keyPath(key);
     const header = Buffer.from(JSON.stringify(meta), "utf8");
     const lenBuf = Buffer.allocUnsafe(4);
     lenBuf.writeUInt32BE(header.length, 0);
-    const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     writeFileSync(tmp, Buffer.concat([MAGIC, lenBuf, header, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)]), { mode: 0o600 });
     renameSync(tmp, path);
-    if (++writesSincePrune >= 32) {
+    tmp = "";
+    bytesSincePrune += payload.byteLength;
+    if (++writesSincePrune >= 32 || bytesSincePrune >= 16 * 1024 * 1024) {
       writesSincePrune = 0;
+      bytesSincePrune = 0;
       pruneDiskCache();
     }
   } catch {
-    // Non-fatal: disk cache is purely a warm-start optimization.
+    if (tmp) {
+      try { unlinkSync(tmp); } catch {}
+    }
   }
 }
 

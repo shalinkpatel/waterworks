@@ -240,7 +240,7 @@ async function main() {
   app = runTui({
     spec: wrapWithChrome(null, { title, status }),
     components: wwTuiComponents,
-    theme: getTuiPalette().theme,
+    theme: { ...getTuiPalette().theme },
     mouse: true,
     keys: (key) => {
       const scrollBy = (delta: number) => {
@@ -339,15 +339,15 @@ async function main() {
       wwSendComment: (_params, ctx) => {
         const textVal = String(ctx.state.__wwCommentText ?? "").trim();
         const draft = bridge.draft;
-        bridge.draft = null;
-        ctx.setState("/__wwComposerOpen", false);
-        ctx.setState("/__wwCommentText", "");
         if (!textVal || !source || !draft) {
+          bridge.draft = null;
+          ctx.setState("/__wwComposerOpen", false);
+          ctx.setState("/__wwCommentText", "");
           refresh();
           return;
         }
         const id = `msg_${randomUUID()}`;
-        sendOverSocket(
+        const sent = sendOverSocket(
           source,
           "canvas.comment.v1",
           {
@@ -360,6 +360,14 @@ async function main() {
           },
           id,
         );
+        if (!sent) {
+          status = "cannot send comment while offline";
+          refresh();
+          return;
+        }
+        bridge.draft = null;
+        ctx.setState("/__wwComposerOpen", false);
+        ctx.setState("/__wwCommentText", "");
         const anchor = draft.element?.id || draft.panels.map((p) => p.id).join(", ") || "area";
         const rawKeys = draft.element?.id ? [draft.element.id] : draft.panels.map((p) => p.id);
         const contentKeys = rawKeys.filter((k) => k !== "header");

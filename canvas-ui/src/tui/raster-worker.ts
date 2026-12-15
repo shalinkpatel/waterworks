@@ -1,10 +1,38 @@
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { parentPort } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 import { extractSvgMathSymbols } from "../glossary";
 import { readDiskCache, writeDiskCache } from "./disk-cache";
 import type { RasterJobResult, RasterJobSpec } from "./worker-pool";
+
+// `@resvg/resvg-js` does not report its 20-50MB native Rust Pixmaps to V8 external memory,
+// so V8 rarely triggers GC in workers. Track native bytes and run GC on a bounded threshold
+// (deferred to setImmediate so napi finalizers actually drop the Rust buffers).
+let triggerGc: (() => void) | null = null;
+try {
+  v8.setFlagsFromString("--expose_gc");
+  triggerGc = vm.runInNewContext("gc") as () => void;
+} catch {}
+
+const NATIVE_GC_THRESHOLD_BYTES = 48 * 1024 * 1024;
+let nativeBytesSinceGc = 0;
+let gcScheduled = false;
+
+function noteNativeAllocation(bytes: number): void {
+  if (!triggerGc) return;
+  nativeBytesSinceGc += bytes;
+  if (nativeBytesSinceGc >= NATIVE_GC_THRESHOLD_BYTES && !gcScheduled) {
+    nativeBytesSinceGc = 0;
+    gcScheduled = true;
+    setImmediate(() => {
+      gcScheduled = false;
+      try { triggerGc?.(); } catch {}
+    });
+  }
+}
 
 const requireEngine = createRequire(import.meta.url);
 const DISPLAY_MATH_EX_PER_ROW = 1.65;
@@ -192,6 +220,7 @@ function handleJob(job: RasterJobSpec & { generation: number }): RasterJobResult
       });
       const rendered = resvg.render();
       const data = encodeRendered(rendered, job.encoding);
+      noteNativeAllocation(rendered.width * rendered.height * 8);
       const symbols = extractSvgMathSymbols(svg);
       writeDiskCache(diskKey, { width: rendered.width, height: rendered.height, widthEx, heightEx, symbols }, data);
       return {
@@ -237,6 +266,7 @@ function handleJob(job: RasterJobSpec & { generation: number }): RasterJobResult
     });
     const rendered = resvg.render();
     const data = encodeRendered(rendered, job.encoding);
+    noteNativeAllocation(rendered.width * rendered.height * 8);
     const aspect = rendered.width / Math.max(1, rendered.height);
     writeDiskCache(diskKey, { width: rendered.width, height: rendered.height, aspect }, data);
     return {

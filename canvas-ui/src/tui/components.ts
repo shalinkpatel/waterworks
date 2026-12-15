@@ -338,10 +338,10 @@ const Figure = (ctx: ComponentRenderContext) => {
   const clip = getActiveBlockClip();
   if (raster && availRows >= 1) {
     const desiredRows = Math.max(3, Math.round(inner.columns / Math.max(0.5, raster.aspect * 2.0)));
+    const fullImgRows = clip ? Math.max(3, Math.min(clip.fullHeight - 2 - capLines.length, desiredRows)) : Math.min(availRows, desiredRows);
+    const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * fullImgRows * 2.0)));
+    const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
     if (clip && (clip.srcRowOffset > 0 || clip.visibleRows < clip.fullHeight)) {
-      const fullImgRows = Math.max(3, Math.min(clip.fullHeight - 2, desiredRows));
-      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * fullImgRows * 2.0)));
-      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
       const imgSrcRow = Math.max(0, Math.min(fullImgRows - 1, clip.srcRowOffset));
       const imgVisRows = Math.min(availRows, fullImgRows - imgSrcRow);
       drawSlicedImage(
@@ -355,11 +355,8 @@ const Figure = (ctx: ComponentRenderContext) => {
       );
       row += imgVisRows;
     } else {
-      const imgRows = Math.min(availRows, desiredRows);
-      const imgCols = Math.min(inner.columns, Math.max(8, Math.round(raster.aspect * imgRows * 2.0)));
-      const xOff = inner.x + Math.max(0, Math.floor((inner.columns - imgCols) / 2));
-      const yOff = row + Math.max(0, Math.floor((availRows - imgRows) / 2));
-      drawCachedImage(ctx.frame, { x: xOff, y: yOff, columns: imgCols, rows: imgRows }, raster.image, raster.png);
+      const yOff = row + Math.max(0, Math.floor((availRows - fullImgRows) / 2));
+      drawCachedImage(ctx.frame, { x: xOff, y: yOff, columns: imgCols, rows: fullImgRows }, raster.image, raster.png);
       row += availRows;
     }
   } else if (row < inner.y + inner.rows) {
