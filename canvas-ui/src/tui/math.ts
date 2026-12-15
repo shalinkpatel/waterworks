@@ -5,7 +5,7 @@ import vm from "node:vm";
 import { deflateSync } from "node:zlib";
 import { createImage, type Image, type Rect } from "tui";
 import { extractSvgMathSymbols, type SvgMathSymbol } from "../glossary";
-import { readDiskCache, writeDiskCache } from "./disk-cache";
+import { writeDiskCache } from "./disk-cache";
 import {
   cleanupKittyGraphics,
   drawCachedImage,
@@ -273,20 +273,7 @@ export function renderMathImage(
 
   const encoding = encodingForTransport(getKittyTransportMode());
   if (activePool) {
-    const disk = readDiskCache(`math\0${encoding}\0${key}`);
-    if (disk && typeof disk.meta.width === "number" && typeof disk.meta.height === "number") {
-      const w = disk.meta.width;
-      const h = disk.meta.height;
-      const raster: MathRaster = {
-        image: createImage(new Uint8Array(4), w, h),
-        png: { data: disk.payload, encoding, width: w, height: h },
-        widthEx: Number(disk.meta.widthEx) || 12,
-        heightEx: Number(disk.meta.heightEx) || 3,
-        symbols: Array.isArray(disk.meta.symbols) ? (disk.meta.symbols as SvgMathSymbol[]) : [],
-      };
-      cacheSet(key, raster);
-      return raster;
-    }
+    // Let the worker thread own disk-cache reads so the UI thread never blocks on filesystem I/O.
     activePool.submit(
       { kind: "math", key, latex: trimmed, display, color, maxWidthPx, encoding },
       JobPriority.VISIBLE,
@@ -345,6 +332,11 @@ const MAX_SVG_HEIGHT_PX = 5200;
 let svgCacheBytes = 0;
 
 function svgCachePut(key: string, raster: SvgRaster | null, entryBytes: number): void {
+  const existing = svgCache.get(key);
+  if (existing) {
+    svgCache.delete(key);
+    svgCacheBytes = Math.max(0, svgCacheBytes - existing.bytes);
+  }
   while (svgCache.size > 0 && (svgCache.size >= MAX_SVG_CACHE || svgCacheBytes + entryBytes > MAX_SVG_CACHE_BYTES)) {
     const oldestKey = svgCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -376,20 +368,6 @@ export function renderSvgImage(
 
   const encoding = encodingForTransport(getKittyTransportMode());
   if (activePool) {
-    const disk = readDiskCache(`svg\0${encoding}\0${key}`);
-    if (disk && typeof disk.meta.width === "number" && typeof disk.meta.height === "number") {
-      const w = disk.meta.width;
-      const h = disk.meta.height;
-      const raster: SvgRaster = {
-        image: createImage(new Uint8Array(4), w, h),
-        png: { data: disk.payload, encoding, width: w, height: h },
-        widthPx: w,
-        heightPx: h,
-        aspect: Number(disk.meta.aspect) || w / Math.max(1, h),
-      };
-      svgCachePut(key, raster, disk.payload.byteLength);
-      return raster;
-    }
     activePool.submit(
       {
         kind: "svg",

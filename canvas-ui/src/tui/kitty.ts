@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +66,7 @@ const MAX_TERMINAL_IMG_COUNT = 180;
 
 type InternalImage = Image & { id: number; sent: boolean; columns: number; rows: number };
 
-const terminalResident = new Map<number, { img: InternalImage; bytes: number }>();
+const terminalResident = new Map<number, { img: InternalImage; bytes: number; lastFrame: number }>();
 const kittyWireCache = new WeakMap<Image, string>();
 let terminalResidentBytes = 0;
 let activeTransport: KittyTransportMode = "png";
@@ -190,7 +191,7 @@ export function encodeKittyZlib(id: number, width: number, height: number, zlibB
   return chunks.join("");
 }
 
-/** Writes raw RGBA pixels to `/dev/shm` (`t=s`) or `tmpdir` (`t=t`) for zero-base64 local transfer. */
+/** Writes raw RGBA pixels to `/dev/shm` (`t=s`) or `tmpdir` (`t=t`) using exclusive creation (`wx`). */
 export function encodeKittyLocalFile(
   id: number,
   width: number,
@@ -198,15 +199,15 @@ export function encodeKittyLocalFile(
   rgba: Uint8Array,
   mode: "shm" | "tempfile",
 ): string {
-  const seq = ++shmCounter;
+  const nonce = `${++shmCounter}-${randomBytes(4).toString("hex")}`;
   if (mode === "shm") {
-    const name = `/ww-tui-${process.pid}-${id}-${seq}`;
-    writeFileSync(`/dev/shm${name}`, rgba, { mode: 0o600 });
+    const name = `/ww-tui-${process.pid}-${id}-${nonce}`;
+    writeFileSync(`/dev/shm${name}`, rgba, { mode: 0o600, flag: "wx" });
     const b64 = Buffer.from(name).toString("base64");
     return `\x1b_Ga=t,t=s,f=32,s=${width},v=${height},i=${id},q=2;${b64}\x1b\\`;
   }
-  const path = join(tmpdir(), `ww-tui-${process.pid}-${id}-${seq}.tty`);
-  writeFileSync(path, rgba, { mode: 0o600 });
+  const path = join(tmpdir(), `ww-tui-${process.pid}-${id}-${nonce}.tty`);
+  writeFileSync(path, rgba, { mode: 0o600, flag: "wx" });
   const b64 = Buffer.from(path).toString("base64");
   return `\x1b_Ga=t,t=t,f=32,s=${width},v=${height},i=${id},q=2;${b64}\x1b\\`;
 }
@@ -217,32 +218,36 @@ function ensureTransmitted(
   payload?: KittyPayload | Uint8Array,
 ): boolean {
   const img = image as InternalImage;
-  const f = frame as Frame & { graphics?: boolean; graphicsOut?: string[] };
+  const f = frame as Frame & { graphics?: boolean; graphicsOut?: string[]; generation?: number };
   if (!f.graphics || !f.graphicsOut) return false;
+  const curFrame = f.generation ?? 0;
 
   const imgBytes = Math.max(4096, img.width * img.height * 4);
   if (img.sent && terminalResident.has(img.id)) {
     const entry = terminalResident.get(img.id)!;
+    entry.lastFrame = curFrame;
     terminalResident.delete(img.id);
     terminalResident.set(img.id, entry);
     return true;
   }
 
-  while (
-    terminalResident.size > 0 &&
-    (terminalResidentBytes + imgBytes > MAX_TERMINAL_IMG_BYTES || terminalResident.size >= MAX_TERMINAL_IMG_COUNT)
-  ) {
-    const oldestKey = terminalResident.keys().next().value;
-    if (oldestKey === undefined) break;
-    const old = terminalResident.get(oldestKey)!;
-    terminalResident.delete(oldestKey);
-    terminalResidentBytes = Math.max(0, terminalResidentBytes - old.bytes);
-    old.img.sent = false;
-    old.img.columns = 0;
-    old.img.rows = 0;
-    // Uppercase d=I frees stored image data in the terminal.
-    f.graphicsOut.push(`\x1b_Ga=d,d=I,i=${old.img.id},q=2\x1b\\`);
-  }
+  // Prefer evicting images from prior frames first; fall back to oldest overall if still over cap.
+  const evictPass = (skipCurrentFrame: boolean) => {
+    for (const [key, old] of terminalResident) {
+      if (terminalResidentBytes + imgBytes <= MAX_TERMINAL_IMG_BYTES && terminalResident.size < MAX_TERMINAL_IMG_COUNT) {
+        break;
+      }
+      if (skipCurrentFrame && old.lastFrame === curFrame) continue;
+      terminalResident.delete(key);
+      terminalResidentBytes = Math.max(0, terminalResidentBytes - old.bytes);
+      old.img.sent = false;
+      old.img.columns = 0;
+      old.img.rows = 0;
+      f.graphicsOut!.push(`\x1b_Ga=d,d=I,i=${old.img.id},q=2\x1b\\`);
+    }
+  };
+  evictPass(true);
+  evictPass(false);
 
   if (!payload) return false;
 
@@ -255,8 +260,14 @@ function ensureTransmitted(
       kittyWireCache.set(image, wire);
     }
   } else if (payload.encoding === "rgba" && (activeTransport === "shm" || activeTransport === "tempfile")) {
-    // SHM/tempfile files are auto-unlinked by the terminal on read, so re-create on re-transmit.
-    wire = encodeKittyLocalFile(img.id, payload.width, payload.height, payload.data, activeTransport);
+    try {
+      // SHM/tempfile files are auto-unlinked by the terminal on read, so re-create on re-transmit.
+      wire = encodeKittyLocalFile(img.id, payload.width, payload.height, payload.data, activeTransport);
+    } catch {
+      // Fall back to zlib if /dev/shm or tmpdir is full or unavailable.
+      const z = deflateSync(payload.data, { level: 1 });
+      wire = encodeKittyZlib(img.id, payload.width, payload.height, z);
+    }
   } else if (payload.encoding === "zlib") {
     wire = kittyWireCache.get(image);
     if (!wire) {
@@ -270,7 +281,6 @@ function ensureTransmitted(
       kittyWireCache.set(image, wire);
     }
   } else {
-    // Raw RGBA over direct wire: compress fast with level-1 zlib.
     wire = kittyWireCache.get(image);
     if (!wire) {
       const z = deflateSync(payload.data, { level: 1 });
@@ -281,7 +291,7 @@ function ensureTransmitted(
 
   f.graphicsOut.push(wire);
   img.sent = true;
-  terminalResident.set(img.id, { img, bytes: imgBytes });
+  terminalResident.set(img.id, { img, bytes: imgBytes, lastFrame: curFrame });
   terminalResidentBytes += imgBytes;
   return true;
 }

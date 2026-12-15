@@ -934,8 +934,6 @@ const varHoverPrimitive = definePrimitive<Empty, Empty, VarHoverProps, VarHoverP
 
 // ── ChromeHost (scroll viewport + comment markers + footer + overlays) ───────
 
-const NON_SPLITTABLE = new Set(["Figure", "Plot", "FlowGraph", "Equation", "Tabs", "Grid"]);
-
 export const ChromeHost = (ctx: ComponentRenderContext) => {
   const [body, ...overlays] = ctx.node.children;
   const props = ctx.node.props as Record<string, unknown>;

@@ -40,10 +40,10 @@ function collectElementJobs(
       const latex = tok.startsWith("\\(") ? tok.slice(2, -2) : tok.slice(1, -1);
       const trimmed = latex.trim();
       if (!trimmed) continue;
-      const key = `0\x00${mathColor}\x00960\x00${trimmed}`;
+      const key = `0\x00${mathColor}\x001800\x00${trimmed}`;
       if (!seen.has(key)) {
         seen.add(key);
-        out.push({ kind: "math", key, latex: trimmed, display: false, color: mathColor, maxWidthPx: 960, encoding });
+        out.push({ kind: "math", key, latex: trimmed, display: false, color: mathColor, maxWidthPx: 1800, encoding });
       }
     }
   };
@@ -70,7 +70,7 @@ function collectElementJobs(
     addInline(p.title);
     addInline(p.subtitle);
   } else if (el.type === "Figure" && typeof p.svg === "string") {
-    const key = `${palMode}\x003000\x00${p.svg}`;
+    const key = `${palMode}\x003750\x00${p.svg}`;
     if (!seen.has(key)) {
       seen.add(key);
       out.push({
@@ -80,7 +80,7 @@ function collectElementJobs(
         mode: palMode,
         svgVars,
         mutedFg,
-        maxWidthPx: 3000,
+        maxWidthPx: 3750,
         encoding,
       });
     }
@@ -105,10 +105,14 @@ export function enqueueOutwardPrewarm(
   const pal = getTuiPalette();
   const encoding = encodingForTransport(getKittyTransportMode());
   const seen = new Set<string>();
-  const order = interleavedAround(centerBlockIdx, topIds.length);
+  const visitedIds = new Set<string>();
+  // Prewarm up to 24 blocks outward around centerBlockIdx so huge docs don't queue hundreds of jobs.
+  const order = interleavedAround(centerBlockIdx, topIds.length).slice(0, 24);
   let submitted = 0;
 
   const visitTree = (id: string, jobs: RasterJobSpec[]) => {
+    if (visitedIds.has(id)) return;
+    visitedIds.add(id);
     const el = spec.elements[id];
     if (!el) return;
     collectElementJobs(el, pal.mathColor, pal.mode, pal.svgVars, pal.mutedFg, encoding, seen, jobs);

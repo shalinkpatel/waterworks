@@ -180,6 +180,7 @@ export function encodingForTransport(mode: KittyTransportMode): "rgba" | "zlib" 
 interface WorkerSlot {
   worker: Worker;
   busy: boolean;
+  activeKey: string | null;
 }
 
 /**
@@ -204,20 +205,29 @@ export class RasterWorkerPool {
 
     for (let i = 0; i < count; i++) {
       const worker = new Worker(workerUrl);
-      const slot: WorkerSlot = { worker, busy: false };
+      const slot: WorkerSlot = { worker, busy: false, activeKey: null };
       worker.on("message", (msg: RasterJobResult) => {
         slot.busy = false;
+        slot.activeKey = null;
         this.queue.finish(msg.key);
         this.specs.delete(msg.key);
-        if (!this.closed && msg.generation === this.generation) {
+        // Content-keyed results (key includes color/mode/width) remain valid even across generation bumps.
+        if (!this.closed) {
           this.onResult(msg);
         }
         this.pump();
       });
-      worker.on("error", () => {
+      const releaseSlot = () => {
+        if (slot.activeKey !== null) {
+          this.queue.finish(slot.activeKey);
+          this.specs.delete(slot.activeKey);
+          slot.activeKey = null;
+        }
         slot.busy = false;
         this.pump();
-      });
+      };
+      worker.on("error", releaseSlot);
+      worker.on("exit", releaseSlot);
       worker.unref();
       this.slots.push(slot);
     }
@@ -254,6 +264,7 @@ export class RasterWorkerPool {
         continue;
       }
       slot.busy = true;
+      slot.activeKey = next.key;
       slot.worker.postMessage({ ...spec, generation: this.generation });
     }
   }
